@@ -1,7 +1,10 @@
-//! Defines the display unit conversion used for file sizes.
+//! Defines comparison tuning and file size display units.
 
 /// Number of bytes in one binary kibibyte.
 const BYTES_PER_KIB: u16 = 1024;
+
+/// Size of each reusable comparison buffer, initially 64 KiB.
+pub(crate) const COMPARISON_CHUNK_BYTES: usize = 64 * BYTES_PER_KIB as usize;
 
 /// Converts a raw byte count to a fractional number of kibibytes for display.
 ///

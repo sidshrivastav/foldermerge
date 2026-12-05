@@ -1,4 +1,4 @@
-//! Reports root validation, traversal, and destination lookup failures.
+//! Reports validation, traversal, and comparison failures.
 
 use std::{error::Error, fmt, io, path::PathBuf};
 
@@ -12,6 +12,15 @@ pub enum PlanError {
         /// The operating system error returned by the lookup.
         source: io::Error,
     },
+    /// An attempt to open or read a regular file failed.
+    ReadFile {
+        /// The source or destination file that could not be read.
+        path: PathBuf,
+        /// The original operating system or reader error.
+        source: io::Error,
+    },
+    /// A source or destination changed while it was being inspected or compared.
+    FileChanged(PathBuf),
     /// A required directory component was empty, a symlink, or another non-directory.
     UnsafeRoot(PathBuf),
     /// The roots are equal or one contains the other.
@@ -33,6 +42,12 @@ impl fmt::Display for PlanError {
         match self {
             Self::Inspect { path, source } => {
                 write!(formatter, "cannot inspect {path:?}: {source}")
+            }
+            Self::ReadFile { path, source } => {
+                write!(formatter, "cannot read file {path:?}: {source}")
+            }
+            Self::FileChanged(path) => {
+                write!(formatter, "file changed during comparison: {path:?}")
             }
             Self::UnsafeRoot(path) => write!(
                 formatter,
@@ -59,7 +74,7 @@ impl Error for PlanError {
     /// Preserves underlying filesystem errors for callers that inspect the cause.
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
-            Self::Inspect { source, .. } => Some(source),
+            Self::Inspect { source, .. } | Self::ReadFile { source, .. } => Some(source),
             Self::Walk(source) => Some(source),
             _ => None,
         }

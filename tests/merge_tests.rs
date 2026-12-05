@@ -73,7 +73,7 @@ fn dry_run_lists_plan_and_preserves_trees() {
         .collect::<BTreeMap<_, _>>();
     let expected = [
         ("shared", Classification::MatchingDirectory),
-        ("shared/same-path", Classification::ExistingFileCandidate),
+        ("shared/same-path", Classification::ChangedFile),
         ("empty", Classification::MissingDirectory),
         ("empty/nested", Classification::MissingDirectory),
         ("empty/new-file", Classification::MissingFile),

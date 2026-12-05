@@ -171,7 +171,7 @@ fn matches_native_relative_paths_byte_for_byte() {
         entries
             .iter()
             .any(|entry| entry.relative_path == Path::new(native)
-                && entry.classification == Classification::ExistingFileCandidate)
+                && entry.classification == Classification::ChangedFile)
     );
     assert!(
         entries

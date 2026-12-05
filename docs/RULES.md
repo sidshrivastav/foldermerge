@@ -43,9 +43,15 @@ The requested M01 interface accepts two required native paths, `BASE` and `NEW`,
 
 M02 implements the requested dry-run listing. Following the suggested safety defaults in OPEN_QUESTIONS.md, it requires two existing directories, rejects symlinks in either root path, and rejects equal or nested roots. Unix root validation also checks device and inode identity against the other root's validated path components. Walkdir enumerates only the incoming tree, in discovery order with parents first. Each path maps to the base through its native relative components. The planner streams metadata-based classifications, preserves empty directories as missing-directory records, reports skipped incoming links and special files, and prunes subtrees at destination conflicts or failed lookups.
 
-Conflicts and skips are preview records. Traversal and inspection errors are reported and yield a failed dry run. Independent branches can still be listed. The planner never opens regular file contents or performs a merge.
+Conflicts and skips are preview records. Traversal and inspection errors are reported and yield a failed dry run. Independent branches can still be listed. M02 classified regular file candidates from metadata. M03 adds the content comparison described below.
 
 M02 assumes trusted, quiescent trees. Path checks and traversal are separate lookups, so concurrent mutations can make the preview stale or redirect a lookup. Mount points are traversed, and overlap hidden by mounts inside the selected trees is outside the root checks. Directory reads can update access timestamps depending on filesystem policy.
+
+## Strict comparison milestone (confirmed)
+
+M03 compares same-path regular files. Unequal sizes produce `CONFLICT` without reading file contents. Equal sizes use two reusable buffers, initially 64 KiB each as requested for this milestone. The comparison handles fragmented reads and stops after the first differing chunk. It emits `SKIP` only after an exact match and end of file on both sides. Read failures and file changes are reported against the affected path and make the preview incomplete.
+
+On Unix the comparator opens files read-only with final-component no-follow and nonblocking flags. It compares the observed type, size, device, inode, modification time, and status-change time against the open descriptor and checks both paths again before accepting the result. Timestamps help detect changes during comparison. They do not establish content equality. The checks cannot pin parent paths or guarantee a consistent snapshot during concurrent changes. Files in virtual filesystems that produce more or fewer bytes than their reported size yield a comparison error instead of an equality result. Reading may update access times. There is no merge or write stage.
 
 ## Terminal screens and flow (proposed)
 

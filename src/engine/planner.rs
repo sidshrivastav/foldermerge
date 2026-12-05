@@ -1,7 +1,8 @@
-//! Matches incoming paths to destination metadata without modifying either tree.
+//! Matches incoming paths to destination entries and compares paired files without modifying either tree.
 
 use std::{
-    fs, io, iter,
+    fs::{self, Metadata},
+    io, iter,
     path::{Path, PathBuf},
 };
 
@@ -10,7 +11,10 @@ use crate::{
     models::{Classification, EntryKind, PlanEntry},
 };
 
-use super::scanner::{incoming_entries, relative_path, validate_root};
+use super::{
+    comparator::Comparator,
+    scanner::{incoming_entries, relative_path, validate_root},
+};
 
 /// Validates two existing roots and streams preview entries in incoming discovery order.
 ///
@@ -20,14 +24,14 @@ use super::scanner::{incoming_entries, relative_path, validate_root};
 /// an error, but callers must treat an iterator that yielded errors as an incomplete
 /// preview.
 ///
-/// This function reads directory entries and metadata from trusted, quiescent trees.
-/// It does not open file contents, write files, or defend against concurrent path
-/// substitution. An observed candidate does not imply equal or different contents.
+/// This function reads entries, metadata, and regular file contents from trusted,
+/// quiescent trees. It performs no writes. Comparison detects observable changes
+/// but cannot defend against concurrent path substitution or produce a snapshot.
 ///
 /// # Errors
 ///
 /// Returns a root inspection or overlap error before traversal. During iteration,
-/// each failed lookup or traversal is delivered as an error item.
+/// each failed lookup, traversal, or comparison is delivered as an error item.
 pub fn plan_merge(
     base: &Path,
     incoming: &Path,
@@ -43,6 +47,7 @@ pub fn plan_merge(
     let (base, incoming) = (base.path, incoming.path);
 
     let mut entries = incoming_entries(&incoming);
+    let mut comparator = Comparator::default();
     let mut missing_ancestor: Option<PathBuf> = None;
     Ok(iter::from_fn(move || {
         let entry = match entries.next()? {
@@ -71,9 +76,8 @@ pub fn plan_merge(
 
         let classification = match kind {
             EntryKind::Symlink | EntryKind::Special => Ok(Classification::Skipped(kind)),
-            _ if below_missing => Ok(classify(kind, None)),
-            _ => destination_kind(&base.join(relative))
-                .map(|destination| classify(kind, destination)),
+            _ if below_missing => Ok(classify_unpaired(kind, None)),
+            _ => classify_destination(&mut comparator, kind, entry.path(), &base.join(relative)),
         };
         if kind == EntryKind::Directory {
             match &classification {
@@ -96,9 +100,9 @@ pub fn plan_merge(
 ///
 /// Callers must have already checked every preceding component. Only an actual
 /// not-found result is interpreted as an absent destination.
-fn destination_kind(path: &Path) -> Result<Option<EntryKind>, PlanError> {
+fn destination_metadata(path: &Path) -> Result<Option<Metadata>, PlanError> {
     match fs::symlink_metadata(path) {
-        Ok(metadata) => Ok(Some(metadata.file_type().into())),
+        Ok(metadata) => Ok(Some(metadata)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(source) => Err(PlanError::Inspect {
             path: path.to_owned(),
@@ -107,12 +111,39 @@ fn destination_kind(path: &Path) -> Result<Option<EntryKind>, PlanError> {
     }
 }
 
-/// Classifies an observed regular file or directory without touching the filesystem.
-fn classify(incoming: EntryKind, destination: Option<EntryKind>) -> Classification {
+/// Inspects the destination and compares contents only for a pair of regular files.
+fn classify_destination(
+    comparator: &mut Comparator,
+    kind: EntryKind,
+    incoming: &Path,
+    destination: &Path,
+) -> Result<Classification, PlanError> {
+    let metadata = destination_metadata(destination)?;
+    if let Some(metadata) = &metadata
+        && kind == EntryKind::File
+        && metadata.is_file()
+    {
+        return comparator
+            .identical(incoming, destination, metadata)
+            .map(|identical| {
+                if identical {
+                    Classification::IdenticalFile
+                } else {
+                    Classification::ChangedFile
+                }
+            });
+    }
+    Ok(classify_unpaired(
+        kind,
+        metadata.map(|metadata| metadata.file_type().into()),
+    ))
+}
+
+/// Classifies entry types after regular file pairs have been handled separately.
+fn classify_unpaired(incoming: EntryKind, destination: Option<EntryKind>) -> Classification {
     match (incoming, destination) {
         (EntryKind::File, None) => Classification::MissingFile,
         (EntryKind::Directory, None) => Classification::MissingDirectory,
-        (EntryKind::File, Some(EntryKind::File)) => Classification::ExistingFileCandidate,
         (EntryKind::Directory, Some(EntryKind::Directory)) => Classification::MatchingDirectory,
         (EntryKind::Symlink | EntryKind::Special, _) => Classification::Skipped(incoming),
         (_, Some(destination)) => Classification::TypeConflict {

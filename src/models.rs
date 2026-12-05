@@ -5,7 +5,7 @@ use std::{fmt, fs::FileType, path::PathBuf};
 /// The filesystem types that affect planning decisions.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EntryKind {
-    /// A regular file, eligible for a future comparison or copy.
+    /// A regular file, eligible for comparison or a future copy.
     File,
     /// A directory, eligible for traversal or future creation.
     Directory,
@@ -49,8 +49,10 @@ pub enum Classification {
     MissingFile,
     /// The directory has no destination entry, even if it is empty.
     MissingDirectory,
-    /// Both entries are regular files and await content comparison.
-    ExistingFileCandidate,
+    /// The two regular files had equal sizes and identical bytes.
+    IdenticalFile,
+    /// The two regular files differed in size or contents.
+    ChangedFile,
     /// Both entries are directories, so their children can be examined.
     MatchingDirectory,
     /// The destination blocks this entry and any children from being planned.
@@ -70,7 +72,8 @@ impl fmt::Display for Classification {
         match self {
             Self::MissingFile => formatter.write_str("MISSING FILE"),
             Self::MissingDirectory => formatter.write_str("MISSING DIRECTORY"),
-            Self::ExistingFileCandidate => formatter.write_str("EXISTING FILE CANDIDATE"),
+            Self::IdenticalFile => formatter.write_str("SKIP (identical file)"),
+            Self::ChangedFile => formatter.write_str("CONFLICT (changed file)"),
             Self::MatchingDirectory => formatter.write_str("MATCHING DIRECTORY"),
             Self::TypeConflict {
                 incoming,
