@@ -37,7 +37,7 @@ pub fn plan_merge(
     incoming: &Path,
 ) -> Result<impl Iterator<Item = Result<PlanEntry, PlanError>> + use<>, PlanError> {
     let (base, incoming) = validated_roots(base, incoming)?;
-    Ok(plan_validated(base.path, incoming.path))
+    Ok(plan_validated(base.path, incoming.path).map(|result| result.map(|record| record.entry)))
 }
 
 /// Performs the shared root validation before planning or opening write anchors.
@@ -53,11 +53,27 @@ pub(super) fn validated_roots(base: &Path, incoming: &Path) -> Result<(Root, Roo
     Ok((base, incoming))
 }
 
+/// A plan record with private version evidence for a changed regular-file pair.
+pub(super) struct PlannedEntry {
+    /// The public path and classification used in reports.
+    pub(super) entry: PlanEntry,
+    /// The observed versions, available only for changed regular-file pairs.
+    pub(super) conflict: Option<ConflictVersions>,
+}
+
+/// Versions observed by the strict comparator and used to bind a later approval.
+pub(super) struct ConflictVersions {
+    /// The source version actually compared.
+    pub(super) incoming: Metadata,
+    /// The destination version actually compared.
+    pub(super) base: Metadata,
+}
+
 /// Streams the plan for already validated absolute root paths.
 pub(super) fn plan_validated(
     base: PathBuf,
     incoming: PathBuf,
-) -> impl Iterator<Item = Result<PlanEntry, PlanError>> {
+) -> impl Iterator<Item = Result<PlannedEntry, PlanError>> {
     let mut entries = incoming_entries(&incoming);
     let mut comparator = Comparator::default();
     let mut missing_ancestor: Option<PathBuf> = None;
@@ -87,24 +103,29 @@ pub(super) fn plan_validated(
         }
 
         let classification = match kind {
-            EntryKind::Symlink | EntryKind::Special => Ok(Classification::Skipped(kind)),
-            _ if below_missing => Ok(classify_unpaired(kind, None)),
+            EntryKind::Symlink | EntryKind::Special => Ok((Classification::Skipped(kind), None)),
+            _ if below_missing => Ok((classify_unpaired(kind, None), None)),
             _ => classify_destination(&mut comparator, kind, entry.path(), &base.join(relative)),
         };
         if kind == EntryKind::Directory {
             match &classification {
-                Ok(Classification::MissingDirectory) if !below_missing => {
+                Ok((Classification::MissingDirectory, _)) if !below_missing => {
                     missing_ancestor = Some(relative.to_owned());
                 }
-                Ok(Classification::TypeConflict { .. }) | Err(_) => entries.skip_current_dir(),
+                Ok((Classification::TypeConflict { .. }, _)) | Err(_) => entries.skip_current_dir(),
                 _ => {}
             }
         }
 
-        Some(classification.map(|classification| PlanEntry {
-            relative_path: relative.to_owned(),
-            classification,
-        }))
+        Some(
+            classification.map(|(classification, conflict)| PlannedEntry {
+                entry: PlanEntry {
+                    relative_path: relative.to_owned(),
+                    classification,
+                },
+                conflict,
+            }),
+        )
     })
 }
 
@@ -129,25 +150,28 @@ fn classify_destination(
     kind: EntryKind,
     incoming: &Path,
     destination: &Path,
-) -> Result<Classification, PlanError> {
-    let metadata = destination_metadata(destination)?;
-    if let Some(metadata) = &metadata
+) -> Result<(Classification, Option<ConflictVersions>), PlanError> {
+    let observed = destination_metadata(destination)?;
+    if let Some(base) = observed.as_ref()
         && kind == EntryKind::File
-        && metadata.is_file()
+        && base.is_file()
     {
-        return comparator
-            .identical(incoming, destination, metadata)
-            .map(|identical| {
-                if identical {
-                    Classification::IdenticalFile
-                } else {
-                    Classification::ChangedFile
-                }
-            });
+        let (identical, incoming) = comparator.identical(incoming, destination, base)?;
+        return if identical {
+            Ok((Classification::IdenticalFile, None))
+        } else {
+            Ok((
+                Classification::ChangedFile,
+                Some(ConflictVersions {
+                    incoming,
+                    base: base.clone(),
+                }),
+            ))
+        };
     }
-    Ok(classify_unpaired(
-        kind,
-        metadata.map(|metadata| metadata.file_type().into()),
+    Ok((
+        classify_unpaired(kind, observed.map(|metadata| metadata.file_type().into())),
+        None,
     ))
 }
 

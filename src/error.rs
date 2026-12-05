@@ -30,6 +30,13 @@ pub enum PlanError {
         /// The operating system or safety check error.
         source: io::Error,
     },
+    /// Prompt cancellation or terminal failure stopped the merge before this path.
+    Cancelled {
+        /// The conflict at which execution stopped.
+        path: PathBuf,
+        /// The input or output error, if terminal I/O caused the cancellation.
+        source: Option<io::Error>,
+    },
     /// A required directory component was empty, a symlink, or another non-directory.
     UnsafeRoot(PathBuf),
     /// The roots are equal or one contains the other.
@@ -65,6 +72,13 @@ impl fmt::Display for PlanError {
             } => {
                 write!(formatter, "cannot {operation} {path:?}: {source}")
             }
+            Self::Cancelled { path, source } => {
+                write!(formatter, "merge cancelled at {path:?}")?;
+                if let Some(source) = source {
+                    write!(formatter, ": {source}")?;
+                }
+                Ok(())
+            }
             Self::UnsafeRoot(path) => write!(
                 formatter,
                 "unsafe directory component {path:?}: expected a real directory"
@@ -94,6 +108,9 @@ impl Error for PlanError {
             | Self::ReadFile { source, .. }
             | Self::Execute { source, .. } => Some(source),
             Self::Walk(source) => Some(source),
+            Self::Cancelled { source, .. } => {
+                source.as_ref().map(|error| error as &(dyn Error + 'static))
+            }
             _ => None,
         }
     }

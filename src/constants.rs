@@ -21,3 +21,10 @@ pub(crate) const ADDED_FILE_MODE: libc::mode_t = 0o600;
 /// Owner-only creation and search mode for new directories, subject to umask.
 #[cfg(target_os = "linux")]
 pub(crate) const ADDED_DIRECTORY_MODE: libc::mode_t = 0o700;
+
+/// Prefix used by named replacement stages in a checked destination parent.
+#[cfg(target_os = "linux")]
+pub(crate) const REPLACEMENT_STAGE_PREFIX: &str = ".foldermerge-";
+
+/// Maximum bytes examined from a single terminal response, including the newline.
+pub(crate) const MAX_PROMPT_LINE_BYTES: u64 = 64;

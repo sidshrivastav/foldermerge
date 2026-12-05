@@ -1,8 +1,12 @@
-//! Executes missing-entry additions from the streaming, parent-first plan.
+//! Executes additions and approved replacements from the streaming plan.
 
 use std::{io, path::Path};
 
-use crate::{error::PlanError, models::PlanEntry};
+use crate::{
+    conflict::{Conflict, Decision},
+    error::PlanError,
+    models::PlanEntry,
+};
 
 #[cfg(target_os = "linux")]
 use std::{fs::File, path::PathBuf};
@@ -11,7 +15,7 @@ use std::{fs::File, path::PathBuf};
 use crate::{
     filesystem::{
         DirectoryTree,
-        atomic::{StagedFile, add_directory, open_proc_fds},
+        atomic::{ReplacementStage, StagedFile, add_directory, lock_replacement, open_proc_fds},
         copy::CopySource,
         parent_and_name,
     },
@@ -20,7 +24,7 @@ use crate::{
 
 #[cfg(target_os = "linux")]
 use super::{
-    planner::{plan_validated, validated_roots},
+    planner::{ConflictVersions, plan_validated, validated_roots},
     scanner::Root,
 };
 
@@ -33,21 +37,53 @@ fn operation_error(operation: &'static str, path: &Path, source: io::Error) -> P
     }
 }
 
-/// Validates and pins both roots, then streams the results of additions.
-///
-/// Advancing the iterator can create entries in the base. Existing files, type
-/// conflicts, and unsupported entries are preserved. Independent additions may
-/// follow an error, and completed additions are left in place on failure.
+/// Streams an additions-only merge, preserving every regular-file conflict.
 ///
 /// # Errors
 ///
-/// Root, mount, and procfs setup errors prevent execution from starting. Failed
-/// plan records and per-entry I/O or safety failures are yielded as error items.
-#[cfg(target_os = "linux")]
+/// Returns setup failures before execution or yields per-entry errors while running.
 pub fn merge_additions(
     base: &Path,
     incoming: &Path,
 ) -> Result<impl Iterator<Item = Result<PlanEntry, PlanError>> + use<>, PlanError> {
+    merge_with_conflicts(base, incoming, |_| Ok(Decision::Unavailable))
+}
+
+/// Streams additions and replacements authorized by a serialized per-file resolver.
+///
+/// Advancing the iterator can mutate the base. The resolver is called only for
+/// changed regular files and any approval is tied to the compared file versions.
+/// Cancellation or a failed prompt stops execution. Other errors allow independent
+/// entries to continue. Completed changes remain in place.
+///
+/// # Errors
+///
+/// Root, mount, and procfs setup errors prevent execution from starting. Failed
+/// plan records and entry or prompt failures are yielded as error items.
+#[cfg(target_os = "linux")]
+pub fn merge_with_conflicts<F>(
+    base: &Path,
+    incoming: &Path,
+    resolve: F,
+) -> Result<impl Iterator<Item = Result<PlanEntry, PlanError>> + use<F>, PlanError>
+where
+    F: FnMut(&Conflict<'_>) -> io::Result<Decision>,
+{
+    execute_merge(base, incoming, resolve, CopySource::copy_into)
+}
+
+/// Runs a merge with a replace-copy boundary so staged I/O failures can be tested.
+#[cfg(target_os = "linux")]
+fn execute_merge<F, C>(
+    base: &Path,
+    incoming: &Path,
+    mut resolve: F,
+    mut copy_replacement: C,
+) -> Result<impl Iterator<Item = Result<PlanEntry, PlanError>> + use<F, C>, PlanError>
+where
+    F: FnMut(&Conflict<'_>) -> io::Result<Decision>,
+    C: FnMut(&mut CopySource, &mut File) -> io::Result<()>,
+{
     let (base, incoming) = validated_roots(base, incoming)?;
     let base = anchor(base)?;
     let incoming = anchor(incoming)?;
@@ -65,7 +101,7 @@ pub fn merge_additions(
             source,
         )
     })?;
-    let plan = plan_validated(base.path.clone(), incoming.path.clone());
+    let mut plan = plan_validated(base.path.clone(), incoming.path.clone());
     let executor = Executor {
         base,
         incoming,
@@ -73,40 +109,56 @@ pub fn merge_additions(
     };
     let mut blocked: Option<PathBuf> = None;
 
-    Ok(plan.filter_map(move |record| {
-        let mut entry = match record {
-            Ok(entry) => entry,
-            Err(error) => return Some(Err(error)),
-        };
-        if blocked
-            .as_ref()
-            .is_some_and(|branch| entry.relative_path.starts_with(branch))
-        {
+    let mut cancelled = false;
+    Ok(std::iter::from_fn(move || {
+        if cancelled {
             return None;
         }
-        blocked = None;
-        let is_directory = match entry.classification {
-            Classification::MissingDirectory => true,
-            Classification::MissingFile => false,
-            _ => return Some(Ok(entry)),
-        };
-        match executor.add(&entry.relative_path, is_directory) {
-            Ok(()) => {
-                entry.classification = if is_directory {
-                    Classification::AddedDirectory
-                } else {
-                    Classification::AddedFile
-                };
-                Some(Ok(entry))
+        loop {
+            let record = match plan.next()? {
+                Ok(record) => record,
+                Err(error) => return Some(Err(error)),
+            };
+            let mut entry = record.entry;
+            if blocked
+                .as_ref()
+                .is_some_and(|branch| entry.relative_path.starts_with(branch))
+            {
+                continue;
             }
-            Err(error) => {
-                // In particular, a newly occupied directory name does not authorize
-                // adopting the competing directory for this run's child additions.
-                if is_directory {
-                    blocked = Some(entry.relative_path);
+            blocked = None;
+            if let Some(versions) = record.conflict {
+                let result = executor.resolve_conflict(
+                    &entry.relative_path,
+                    &versions,
+                    &mut resolve,
+                    &mut copy_replacement,
+                );
+                cancelled = matches!(&result, Err(PlanError::Cancelled { .. }));
+                return Some(result.map(|classification| {
+                    entry.classification = classification;
+                    entry
+                }));
+            }
+
+            let (is_directory, added) = match entry.classification {
+                Classification::MissingDirectory => (true, Classification::AddedDirectory),
+                Classification::MissingFile => (false, Classification::AddedFile),
+                _ => return Some(Ok(entry)),
+            };
+            return Some(match executor.add(&entry.relative_path, is_directory) {
+                Ok(()) => {
+                    entry.classification = added;
+                    Ok(entry)
                 }
-                Some(Err(error))
-            }
+                Err(error) => {
+                    // A competing directory is never adopted for dependent additions.
+                    if is_directory {
+                        blocked = Some(entry.relative_path);
+                    }
+                    Err(error)
+                }
+            });
         }
     }))
 }
@@ -117,14 +169,15 @@ pub fn merge_additions(
 ///
 /// Always returns an unsupported-platform error and makes no changes.
 #[cfg(not(target_os = "linux"))]
-pub fn merge_additions(
+pub fn merge_with_conflicts(
     base: &Path,
     _incoming: &Path,
+    _resolve: impl FnMut(&Conflict<'_>) -> io::Result<Decision>,
 ) -> Result<std::iter::Empty<Result<PlanEntry, PlanError>>, PlanError> {
     Err(operation_error(
-        "enable additions for",
+        "enable write mode for",
         base,
-        io::Error::new(io::ErrorKind::Unsupported, "additions require Linux"),
+        io::Error::new(io::ErrorKind::Unsupported, "merge execution requires Linux"),
     ))
 }
 
@@ -158,6 +211,105 @@ struct Executor {
 
 #[cfg(target_os = "linux")]
 impl Executor {
+    /// Resolves one changed pair and commits only an explicit approval.
+    ///
+    /// No files are staged or locked while the resolver awaits input.
+    fn resolve_conflict(
+        &self,
+        relative: &Path,
+        versions: &ConflictVersions,
+        resolve: &mut impl FnMut(&Conflict<'_>) -> io::Result<Decision>,
+        copy: &mut impl FnMut(&mut CopySource, &mut File) -> io::Result<()>,
+    ) -> Result<Classification, PlanError> {
+        let conflict = Conflict {
+            relative_path: relative,
+            base_bytes: versions.base.len(),
+            incoming_bytes: versions.incoming.len(),
+        };
+        match resolve(&conflict) {
+            Ok(Decision::Approve) => {
+                self.replace(relative, versions, copy)?;
+                Ok(Classification::ReplacedFile)
+            }
+            Ok(Decision::Reject) => Ok(Classification::RejectedReplacement),
+            Ok(Decision::Unavailable) => Ok(Classification::UnattendedConflict),
+            Ok(Decision::Cancel) => Err(PlanError::Cancelled {
+                path: relative.to_owned(),
+                source: None,
+            }),
+            Err(source) => Err(PlanError::Cancelled {
+                path: relative.to_owned(),
+                source: Some(source),
+            }),
+        }
+    }
+
+    /// Copies and atomically renames over the exact file version authorized by the user.
+    ///
+    /// Version checks guard against visible changes while prompting or copying.
+    /// The destination inode is locked for cooperative replacements up to rename.
+    fn replace(
+        &self,
+        relative: &Path,
+        versions: &ConflictVersions,
+        copy: &mut impl FnMut(&mut CopySource, &mut File) -> io::Result<()>,
+    ) -> Result<(), PlanError> {
+        let destination_path = self.base.path.join(relative);
+        let source_path = self.incoming.path.join(relative);
+        let (parent_path, name) = parent_and_name(relative)
+            .map_err(|error| operation_error("resolve", &destination_path, error))?;
+        self.base
+            .verify()
+            .map_err(|error| operation_error("recheck base root", &self.base.path, error))?;
+        self.incoming.verify().map_err(|error| {
+            operation_error("recheck incoming root", &self.incoming.path, error)
+        })?;
+
+        let mut source = CopySource::open(&self.incoming, relative, &self.proc_fds)
+            .and_then(|file| {
+                file.verify_observation(&versions.incoming)?;
+                Ok(file)
+            })
+            .map_err(|error| {
+                operation_error("validate approved incoming file", &source_path, error)
+            })?;
+        let destination = CopySource::open(&self.base, relative, &self.proc_fds)
+            .and_then(|file| {
+                file.verify_observation(&versions.base)?;
+                lock_replacement(file.descriptor())?;
+                file.verify(&self.base, relative)?;
+                Ok(file)
+            })
+            .map_err(|error| {
+                operation_error(
+                    "validate and lock approved base file",
+                    &destination_path,
+                    error,
+                )
+            })?;
+        let parent = self.base.directory(parent_path).map_err(|error| {
+            operation_error("open safe replacement parent for", &destination_path, error)
+        })?;
+        let mut stage = ReplacementStage::create(&parent)
+            .map_err(|error| operation_error("stage replacement for", &destination_path, error))?;
+        copy(&mut source, stage.writer())
+            .map_err(|error| operation_error("copy approved incoming file", &source_path, error))?;
+        source.verify(&self.incoming, relative).map_err(|error| {
+            operation_error("revalidate approved incoming file", &source_path, error)
+        })?;
+        self.base
+            .verify_parent(parent_path, &parent)
+            .map_err(|error| {
+                operation_error("recheck replacement parent for", &destination_path, error)
+            })?;
+        destination.verify(&self.base, relative).map_err(|error| {
+            operation_error("revalidate approved base file", &destination_path, error)
+        })?;
+        stage.replace(name).map_err(|error| {
+            operation_error("publish approved replacement for", &destination_path, error)
+        })
+    }
+
     /// Creates one missing directory or copies and publishes one missing file.
     ///
     /// Every mutation is relative to a verified parent. Final names are created
@@ -211,5 +363,88 @@ impl Executor {
             .map_err(|error| {
                 operation_error("publish file without clobbering", &destination, error)
             })
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    //! Verifies staged replacement failures without relying on disk pressure.
+
+    use std::{fs, io::Write};
+
+    use super::*;
+
+    /// Injects approval and an I/O failure after writing part of the replacement stage.
+    #[test]
+    fn failed_approved_copy_preserves_original_and_removes_stage() {
+        let fixture = tempfile::tempdir().unwrap();
+        let base = fixture.path().join("base");
+        let incoming = fixture.path().join("incoming");
+        fs::create_dir(&base).unwrap();
+        fs::create_dir(&incoming).unwrap();
+        fs::write(base.join("changed"), b"original").unwrap();
+        fs::write(incoming.join("changed"), b"replacement").unwrap();
+
+        let mut records = execute_merge(
+            &base,
+            &incoming,
+            |_| Ok(Decision::Approve),
+            |_, stage| {
+                stage.write_all(b"partial")?;
+                assert_eq!(fs::read(base.join("changed")).unwrap(), b"original");
+                assert_eq!(fs::read_dir(&base).unwrap().count(), 2);
+                Err(io::Error::other("injected copy failure"))
+            },
+        )
+        .unwrap();
+        assert!(
+            matches!(records.next(), Some(Err(PlanError::Execute { source, .. })) if source.to_string() == "injected copy failure")
+        );
+        assert!(records.next().is_none());
+        assert_eq!(fs::read(base.join("changed")).unwrap(), b"original");
+        assert_eq!(fs::read(incoming.join("changed")).unwrap(), b"replacement");
+        assert_eq!(fs::read_dir(&base).unwrap().count(), 1);
+    }
+
+    /// Substitutes a destination symlink after staging to exercise final revalidation.
+    #[test]
+    fn destination_change_after_copy_invalidates_approval_and_cleans_stage() {
+        use std::os::unix::fs::symlink;
+
+        let fixture = tempfile::tempdir().unwrap();
+        let base = fixture.path().join("base");
+        let incoming = fixture.path().join("incoming");
+        let target = fixture.path().join("outside");
+        fs::create_dir(&base).unwrap();
+        fs::create_dir(&incoming).unwrap();
+        fs::write(base.join("changed"), b"original").unwrap();
+        fs::write(incoming.join("changed"), b"replacement").unwrap();
+        fs::write(&target, b"outside").unwrap();
+
+        let result = execute_merge(
+            &base,
+            &incoming,
+            |_| Ok(Decision::Approve),
+            |source, stage| {
+                source.copy_into(stage)?;
+                fs::rename(base.join("changed"), base.join("saved")).unwrap();
+                symlink(&target, base.join("changed")).unwrap();
+                Ok(())
+            },
+        )
+        .unwrap()
+        .next()
+        .unwrap();
+        assert!(matches!(
+            result,
+            Err(PlanError::Execute {
+                operation: "revalidate approved base file",
+                ..
+            })
+        ));
+        assert_eq!(fs::read(base.join("saved")).unwrap(), b"original");
+        assert_eq!(fs::read_link(base.join("changed")).unwrap(), target);
+        assert_eq!(fs::read(&target).unwrap(), b"outside");
+        assert_eq!(fs::read_dir(&base).unwrap().count(), 2);
     }
 }

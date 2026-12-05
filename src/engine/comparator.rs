@@ -26,7 +26,7 @@ pub(super) struct Comparator {
 }
 
 impl Comparator {
-    /// Returns whether both regular files contain exactly the same bytes.
+    /// Returns whether both files contain the same bytes and the observed source version.
     ///
     /// The planner supplies the destination metadata already obtained without
     /// following the final component. Recheck both paths before returning any
@@ -37,7 +37,7 @@ impl Comparator {
         incoming_path: &Path,
         destination_path: &Path,
         destination_metadata: &Metadata,
-    ) -> Result<bool, PlanError> {
+    ) -> Result<(bool, Metadata), PlanError> {
         let incoming_metadata = current_file_metadata(incoming_path)?;
         let incoming = ObservedFile {
             path: incoming_path,
@@ -65,7 +65,7 @@ impl Comparator {
 
         incoming.verify_path()?;
         destination.verify_path()?;
-        result
+        result.map(|identical| (identical, incoming_metadata))
     }
 
     /// Compares streams of the observed length and checks EOF before declaring equality.

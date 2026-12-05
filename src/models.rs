@@ -57,6 +57,12 @@ pub enum Classification {
     AddedFile,
     /// A missing directory was created.
     AddedDirectory,
+    /// The user explicitly approved replacement and the staged file was published.
+    ReplacedFile,
+    /// The user declined to replace this changed file.
+    RejectedReplacement,
+    /// Replacement was skipped because there was no interactive terminal.
+    UnattendedConflict,
     /// Both entries are directories, so their children can be examined.
     MatchingDirectory,
     /// The destination blocks this entry and any children from being planned.
@@ -80,6 +86,11 @@ impl fmt::Display for Classification {
             Self::ChangedFile => formatter.write_str("CONFLICT (changed file)"),
             Self::AddedFile => formatter.write_str("ADD FILE"),
             Self::AddedDirectory => formatter.write_str("ADD DIRECTORY"),
+            Self::ReplacedFile => formatter.write_str("REPLACED FILE"),
+            Self::RejectedReplacement => formatter.write_str("SKIP (replacement declined)"),
+            Self::UnattendedConflict => {
+                formatter.write_str("CONFLICT (replacement requires a terminal)")
+            }
             Self::MatchingDirectory => formatter.write_str("MATCHING DIRECTORY"),
             Self::TypeConflict {
                 incoming,

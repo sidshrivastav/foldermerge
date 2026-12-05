@@ -171,7 +171,7 @@ fn merge_adds_nested_files_and_empty_directories_without_replacing_anything() {
         "{listing}"
     );
     assert!(
-        listing.contains("CONFLICT (changed file): \"changed\""),
+        listing.contains("CONFLICT (replacement requires a terminal): \"changed\""),
         "{listing}"
     );
     assert!(

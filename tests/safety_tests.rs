@@ -355,7 +355,7 @@ fn refuses_unsafe_ancestor_and_reports_partial_completion() {
         "{error}"
     );
     assert!(error.contains("unsafe/file"), "{error}");
-    assert!(String::from_utf8_lossy(&output.stdout).contains("Additions incomplete"));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("Merge incomplete"));
     assert_eq!(fs::read_dir(base.join("unsafe")).unwrap().count(), 0);
     assert_eq!(fs::read(base.join("independent")).unwrap(), b"allowed");
 }

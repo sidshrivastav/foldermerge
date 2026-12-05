@@ -1,8 +1,18 @@
 //! Creates directories and publishes anonymous staged files without clobbering.
 
-use std::{ffi::OsStr, fs::File, io, mem::MaybeUninit, os::fd::AsRawFd, path::Component};
+use std::{
+    ffi::OsStr,
+    fs::File,
+    io,
+    mem::MaybeUninit,
+    os::{
+        fd::AsRawFd,
+        unix::fs::{MetadataExt, PermissionsExt},
+    },
+    path::{Component, PathBuf},
+};
 
-use crate::constants::{ADDED_DIRECTORY_MODE, ADDED_FILE_MODE};
+use crate::constants::{ADDED_DIRECTORY_MODE, ADDED_FILE_MODE, REPLACEMENT_STAGE_PREFIX};
 
 use super::{component_name, descriptor_name, open_tmpfile};
 
@@ -75,6 +85,76 @@ impl StagedFile {
             )
         })
     }
+}
+
+/// Takes an advisory exclusive lock on the observed destination inode.
+///
+/// Other FolderMerge replacements lock the same inode before final revalidation.
+/// An external process that ignores the lock can still race with rename. The
+/// borrowed descriptor must stay open until after publication.
+pub(crate) fn lock_replacement(destination: &File) -> io::Result<()> {
+    let metadata = destination.metadata()?;
+    // SAFETY: geteuid has no arguments and does not access caller memory.
+    let effective_user = unsafe { libc::geteuid() };
+    if !metadata.is_file()
+        || (metadata.uid() != effective_user && metadata.uid() != 0)
+        || metadata.mode() & (libc::S_IWGRP | libc::S_IWOTH) != 0
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "unsafe replacement target ownership, permissions, or type",
+        ));
+    }
+    // SAFETY: The descriptor is live. flock does not access caller memory.
+    status(unsafe { libc::flock(destination.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) })
+}
+
+/// A uniquely named replacement stage in the pinned destination parent.
+///
+/// A named inode is required by rename. The file uses owner-only permissions
+/// and is removed by tempfile on normal error paths.
+pub(crate) struct ReplacementStage<'a> {
+    /// The exclusively created stage and its cleanup guard.
+    stage: tempfile::NamedTempFile,
+    /// The pinned destination parent, kept live for rename and cleanup.
+    parent: &'a File,
+}
+
+impl<'a> ReplacementStage<'a> {
+    /// Creates a private stage on the same filesystem as the approved destination.
+    ///
+    /// The borrow keeps the checked descriptor live until publication or cleanup.
+    pub(crate) fn create(parent: &'a File) -> io::Result<Self> {
+        let directory = proc_parent(parent);
+        let stage = tempfile::Builder::new()
+            .prefix(REPLACEMENT_STAGE_PREFIX)
+            .permissions(std::fs::Permissions::from_mode(ADDED_FILE_MODE))
+            .tempfile_in(&directory)?;
+        Ok(Self { stage, parent })
+    }
+
+    /// Borrows the empty stage for the verified source copy.
+    pub(crate) fn writer(&mut self) -> &mut File {
+        self.stage.as_file_mut()
+    }
+
+    /// Renames the completed stage over the revalidated destination.
+    ///
+    /// The caller must hold the destination lock and revalidate the approved
+    /// versions and parent immediately before this call. Rename is atomic but
+    /// cannot conditionally replace a specific inode. This does not fsync.
+    pub(crate) fn replace(self, name: &OsStr) -> io::Result<()> {
+        component_name(Component::Normal(name))?;
+        self.stage
+            .persist(proc_parent(self.parent).join(name))
+            .map(|_| ())
+            .map_err(|error| error.error)
+    }
+}
+
+/// Names the pinned destination directory through the process's verified procfs.
+fn proc_parent(parent: &File) -> PathBuf {
+    PathBuf::from("/proc/self/fd").join(parent.as_raw_fd().to_string())
 }
 
 /// Converts a syscall status into its original operating system error.

@@ -1,14 +1,15 @@
-//! Parses native paths and reports previews or executed additions.
+//! Parses native paths and prompts for changes and reports merge results.
 
 use std::{
-    io::{self, Write},
+    io::{self, IsTerminal, Write},
     path::PathBuf,
     process::ExitCode,
 };
 
 use clap::Parser;
 use foldermerge::{
-    engine::{merge_additions, plan_merge},
+    conflict::resolve,
+    engine::{merge_with_conflicts, plan_merge},
     error::PlanError,
     models::PlanEntry,
 };
@@ -38,13 +39,19 @@ pub(crate) fn run() -> ExitCode {
     if arguments.dry_run {
         return print_records(plan_merge(&arguments.base, &arguments.new), true);
     }
-    print_records(merge_additions(&arguments.base, &arguments.new), false)
+    let input = io::stdin();
+    let prompts = io::stderr();
+    let terminal = input.is_terminal() && prompts.is_terminal();
+    let results = merge_with_conflicts(&arguments.base, &arguments.new, |conflict| {
+        resolve(conflict, terminal, &mut input.lock(), &mut prompts.lock())
+    });
+    print_records(results, false)
 }
 
 /// Streams dry-run or execution records to stdout and diagnostics to stderr.
 ///
 /// Returns failure for setup, scan, execution, or output errors. Stops advancing
-/// the iterator if output fails, so no further additions are attempted.
+/// the iterator if output fails, so no further changes are attempted.
 fn print_records(
     results: Result<impl Iterator<Item = Result<PlanEntry, PlanError>>, PlanError>,
     dry_run: bool,
@@ -79,8 +86,8 @@ fn print_records(
     let summary = match (dry_run, complete) {
         (true, true) => "Dry run complete. No changes were made.",
         (true, false) => "Dry run incomplete. No changes were made.",
-        (false, true) => "Additions complete. Existing entries were preserved.",
-        (false, false) => "Additions incomplete. Completed additions remain in place.",
+        (false, true) => "Merge complete.",
+        (false, false) => "Merge incomplete. Completed changes remain in place.",
     };
     if let Err(error) = writeln!(output, "{summary}").and_then(|()| output.flush()) {
         eprintln!("error: cannot write report: {error}");

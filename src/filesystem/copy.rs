@@ -26,6 +26,16 @@ impl CopySource {
         Ok(Self { file, observed })
     }
 
+    /// Confirms that this open descriptor is the exact version previously approved.
+    pub(crate) fn verify_observation(&self, expected: &Metadata) -> io::Result<()> {
+        check_version(expected, &self.observed)
+    }
+
+    /// Borrows the pinned read descriptor, also used to lock an approved destination.
+    pub(crate) fn descriptor(&self) -> &File {
+        &self.file
+    }
+
     /// Copies at most the observed length and checks the written byte count.
     ///
     /// Rust can use Linux kernel copy offload for file descriptors. Bounding the
@@ -60,7 +70,9 @@ impl CopySource {
 /// Rejects observable changes to source identity, type, size, or version.
 fn check_version(initial: &Metadata, current: &Metadata) -> io::Result<()> {
     if !current.is_file() || initial.len() != current.len() || !same_version(initial, current) {
-        return Err(io::Error::other("source changed during copy"));
+        return Err(io::Error::other(
+            "file identity, size, or modification history changed",
+        ));
     }
     Ok(())
 }
