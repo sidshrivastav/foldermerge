@@ -33,11 +33,17 @@ Scanner -> comparison -> add/identical/conflict -> one prompt coordinator -> bou
 | opt-level 3, thin LTO, codegen-units 1, strip true | Proposed release-profile benchmark candidate, not applied to scaffold |
 | target-cpu=native | Local benchmark only, not distributable default |
 
+## CLI milestone (confirmed)
+
+The requested M01 interface accepts two required native paths, `BASE` and `NEW`, stored as `PathBuf`. Clap exposes help, version and `--dry-run`. This milestone parses arguments without opening either path. Normal operation reports that merging is unavailable and fails. Dry-run also fails until a read-only preview can be generated. Both requests leave the supplied paths untouched.
+
+`bytes_to_kib` converts bytes to fractional binary kibibytes for display. Keep the original `u64` byte count for exact comparisons.
+
 ## Terminal screens and flow (proposed)
 
 No graphical screen, art, fixed colors or layout. Prior visual diagrams represented CLI flow only. CLI: `foldermerge <BASE> <NEW> [OPTIONS]`. Help -> scan -> compare -> conflict prompt -> copy/replace -> summary. Use text labels with optional terminal color; quiet non-TTY output. Conflict screen shows relative path, existing and incoming sizes (example 4.2 KB vs 5.8 KB, not fixed). Default N. Actions: Y replace; N skip; A approve all remaining regular-file conflicts; S skip all remaining; K keep both with unique no-clobber name; D view diff then return; Q abort. A is explicit bulk approval, never includes type conflicts. Text diff on demand, binary/large file handling unresolved. Example diff: config.toml [server], port 8080 -> 3000, workers 8 added, host localhost unchanged. No exact colors were agreed.
 
-| Proposed flag | Behavior |
+| Proposed flag | Future behavior |
 |---|---|
 | --dry-run | Preview only, no writes |
 | --interactive | Default permission prompt |

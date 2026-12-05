@@ -1,6 +1,20 @@
-# FolderMerge — starter hand-off
+# FolderMerge
 
-A Linux-first Rust CLI for non-destructive directory merging. openSUSE is the first build target. This is intentionally a hello-world scaffold, not an implemented merger. Name, edition, initial dependency selection and release number are assumed starter choices. Read AGENTS.md and docs/RULES.md before coding.
+A Linux-first Rust CLI for non-destructive directory merging. openSUSE is the first build target. The current milestone implements argument parsing. Read AGENTS.md and docs/RULES.md before coding.
+
+## Usage
+
+```text
+foldermerge <BASE> <NEW> [--dry-run]
+foldermerge --help
+foldermerge --version
+```
+
+`BASE` is the folder that would receive entries. `NEW` is the incoming folder. Both arguments are required for an operation. The CLI accepts native `PathBuf` values, so Linux paths can contain non-UTF-8 bytes. Quote paths containing spaces when invoking the program from a shell.
+
+Normal invocations report on standard error that merging is not implemented yet and exit with status 1. The `--dry-run` option reserves a read-only preview and currently reports that previewing is unavailable, also with status 1. Both modes leave the supplied paths untouched. Clap returns status 0 for help and version, and status 2 for invalid arguments.
+
+Future milestones will add folder validation, a dry-run plan and conflict handling. Additional controls for comparison, backups and reporting are proposals in docs/RULES.md.
 
 ## Install
 
@@ -40,26 +54,26 @@ From this folder:
 ```sh
 rustc --version
 cargo --version
-cargo build
-cargo run
-cargo test --all-targets
+cargo build --locked
+cargo run --locked -- --help
+cargo test --locked --all-targets --all-features
 cargo fmt --all -- --check
-cargo clippy --all-targets --all-features -- -D warnings
-RUSTDOCFLAGS='-D warnings' cargo doc --no-deps --document-private-items --all-features
+cargo clippy --locked --all-targets --all-features -- -D warnings -W clippy::missing_docs_in_private_items
+RUSTDOCFLAGS='-D warnings' cargo doc --locked --no-deps --document-private-items --all-features
+cargo build --release --locked
 ```
 
-Expected output from the program: `Hello, world!`. First build resolves dependencies and creates Cargo.lock; commit it, then use `--locked` for repeatable builds. No lockfile is fabricated here.
+For a manual check with empty disposable folders, run the following. Help lists both folder arguments and explains dry-run. The sample operation prints the unavailable message and exits with status 1. The final command prints no entries.
 
 ```sh
-git init -b main
-git add .
-git commit -m 'Initialize documented FolderMerge scaffold'
-git switch -c milestone/01-cli
-codex
+sample=$(mktemp -d)
+mkdir "$sample/base" "$sample/new"
+cargo run --locked -- "$sample/base" "$sample/new"
+find "$sample/base" "$sample/new" -mindepth 1 -print
 ```
-
-Paste milestone 01 from docs/PROMPTS.md. Use one branch per milestone, review and merge before starting the next. Never use personal folders as test inputs.
 
 ## Verification status
 
-Versions checked 2026-12-05 against Rust release blog and docs.rs (see docs/SOURCES.md). The preparation shell was Debian 13, had no rustup/rustc/cargo, and `curl` to static.rust-lang.org failed with DNS resolution error 6. Therefore compilation, dependency resolution, lint, docs and tests were not run. Run the above commands locally; openSUSE compatibility is not yet verified. No performance results exist.
+M01 was verified on openSUSE Tumbleweed 20261202 with Rust and Cargo 1.100.1. See docs/BUILD_STATUS.md for the initial scaffold verification.
+
+The pinned Clippy lint flagged an undocumented private function and struct field in a disposable probe, but missed a function declared inside another function. During review, inspect changed Rust function bodies and require documentation on locally declared items before merging. The M01 code contains no locally declared items that require documentation.
