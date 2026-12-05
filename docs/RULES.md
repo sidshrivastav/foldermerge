@@ -123,7 +123,11 @@ base/                new/                 result/
                                             LICENSE (add)
 ```
 
-## Benchmark plan (proposed, not measured)
+## Benchmark plan and measurement
+
+M08 uses a script-based equivalent of separate traversal, comparison, and merge benchmarks. It runs the actual release CLI, pins Walkdir as the traversal baseline, and compares worker counts and an alternate buffer built only in scratch. The [benchmark report](BENCHMARKS.md) records the scoped measurements and reproduction instructions.
+
+### Proposed dataset sizes
 
 | Dataset | Files | Size |
 |---|---:|---|

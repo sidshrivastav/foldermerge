@@ -89,6 +89,10 @@ cargo run --locked -- "$sample/base" "$sample/new"
 find "$sample/base" "$sample/new" -mindepth 1 -print | sort
 ```
 
+## Benchmarks
+
+Run `scripts/benchmark.sh` for the small, deterministic Linux suite. Use `--external` to include available local copy tools and `--trace` for a separate syscall summary. The harness creates and cleans its own fixtures and builds. See [the benchmark report](docs/BENCHMARKS.md) for requirements, measured results, and the massive-workload opt-in.
+
 ## Verification status
 
 M01 through M07 were verified on openSUSE Tumbleweed 20261202 with Rust and Cargo 1.100.1. See docs/BUILD_STATUS.md for the initial scaffold verification.
