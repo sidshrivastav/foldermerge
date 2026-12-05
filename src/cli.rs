@@ -12,6 +12,7 @@ use foldermerge::{
     engine::{merge_with_conflicts, plan_merge},
     error::PlanError,
     models::PlanEntry,
+    report::{ReportMode, RunStatus, write_report},
 };
 
 /// The folder paths and operation selected on the command line.
@@ -37,7 +38,10 @@ struct Arguments {
 pub(crate) fn run() -> ExitCode {
     let arguments = Arguments::parse();
     if arguments.dry_run {
-        return print_records(plan_merge(&arguments.base, &arguments.new), true);
+        return print_records(
+            ReportMode::DryRun,
+            plan_merge(&arguments.base, &arguments.new),
+        );
     }
     let input = io::stdin();
     let prompts = io::stderr();
@@ -45,57 +49,23 @@ pub(crate) fn run() -> ExitCode {
     let results = merge_with_conflicts(&arguments.base, &arguments.new, |conflict| {
         resolve(conflict, terminal, &mut input.lock(), &mut prompts.lock())
     });
-    print_records(results, false)
+    print_records(ReportMode::Merge, results)
 }
 
-/// Streams dry-run or execution records to stdout and diagnostics to stderr.
-///
-/// Returns failure for setup, scan, execution, or output errors. Stops advancing
-/// the iterator if output fails, so no further changes are attempted.
+/// Reports the run and maps operational outcomes to the CLI process status.
 fn print_records(
+    mode: ReportMode,
     results: Result<impl Iterator<Item = Result<PlanEntry, PlanError>>, PlanError>,
-    dry_run: bool,
 ) -> ExitCode {
-    let entries = match results {
-        Ok(entries) => entries,
-        Err(error) => {
-            eprintln!("error: {error}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let mut complete = true;
+    // Do not hold the diagnostics lock across iterator steps, which can prompt.
+    let mut diagnostics = io::stderr();
     let mut output = io::stdout().lock();
-    for entry in entries {
-        match entry {
-            Ok(entry) => {
-                if let Err(error) = writeln!(
-                    output,
-                    "{}: {:?}",
-                    entry.classification, entry.relative_path
-                ) {
-                    eprintln!("error: cannot write report: {error}");
-                    return ExitCode::FAILURE;
-                }
-            }
-            Err(error) => {
-                eprintln!("error: {error}");
-                complete = false;
-            }
+    match write_report(mode, results, &mut output, &mut diagnostics) {
+        Ok(RunStatus::Complete) => ExitCode::SUCCESS,
+        Ok(RunStatus::Failed | RunStatus::Cancelled) => ExitCode::FAILURE,
+        Err(error) => {
+            let _ = writeln!(diagnostics, "ERROR: cannot write report: {error}");
+            ExitCode::FAILURE
         }
-    }
-    let summary = match (dry_run, complete) {
-        (true, true) => "Dry run complete. No changes were made.",
-        (true, false) => "Dry run incomplete. No changes were made.",
-        (false, true) => "Merge complete.",
-        (false, false) => "Merge incomplete. Completed changes remain in place.",
-    };
-    if let Err(error) = writeln!(output, "{summary}").and_then(|()| output.flush()) {
-        eprintln!("error: cannot write report: {error}");
-        return ExitCode::FAILURE;
-    }
-    if complete {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
     }
 }

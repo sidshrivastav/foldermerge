@@ -2,7 +2,7 @@
 
 use std::{error::Error, fmt, io, path::PathBuf};
 
-/// A failure observed while validating roots or building a preview.
+/// A failure observed during validation, planning, or execution.
 #[derive(Debug)]
 pub enum PlanError {
     /// A filesystem operation failed while looking up a path.
@@ -21,7 +21,7 @@ pub enum PlanError {
     },
     /// A source or destination changed while it was being inspected or compared.
     FileChanged(PathBuf),
-    /// A checked addition or its setup failed.
+    /// A checked filesystem operation or its setup failed.
     Execute {
         /// The operation that failed.
         operation: &'static str,

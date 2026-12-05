@@ -73,11 +73,51 @@ impl DirectoryTree {
     pub(crate) fn directory(&self, relative: &Path) -> io::Result<File> {
         let mut current = self.anchor.try_clone()?;
         for part in relative.components() {
-            current = open_component(&current, part, libc::O_PATH | libc::O_DIRECTORY, true)?;
-            let metadata = metadata::check_directory(&current, false)?;
-            if metadata::identity(&metadata).0 != self.identity.0 {
-                return Err(io::Error::other("directory crosses a filesystem boundary"));
+            current = self.open_directory_component(&current, part)?;
+        }
+        Ok(current)
+    }
+
+    /// Confirms all stored destination names exactly match an approved relative path.
+    ///
+    /// Native lookup can resolve another spelling on a case-folding filesystem.
+    /// Only the ancestor directories of an approved replacement are enumerated,
+    /// and each search stops as soon as it finds the exact stored name.
+    pub(crate) fn verify_exact_path(&self, relative: &Path) -> io::Result<()> {
+        let mut parent = self.anchor.try_clone()?;
+        let mut components = relative.components().peekable();
+        while let Some(part) = components.next() {
+            let Component::Normal(name) = part else {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "unsafe relative path component",
+                ));
+            };
+            let mut found = false;
+            for item in std::fs::read_dir(proc_directory(&parent))? {
+                if item?.file_name() == name {
+                    found = true;
+                    break;
+                }
             }
+            if !found {
+                return Err(io::Error::other(format!(
+                    "no exact stored name for {name:?}. A case alias or renamed entry cannot be replaced"
+                )));
+            }
+            if components.peek().is_some() {
+                parent = self.open_directory_component(&parent, part)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Opens one trusted directory component without crossing the root's mount.
+    fn open_directory_component(&self, parent: &File, part: Component<'_>) -> io::Result<File> {
+        let current = open_component(parent, part, libc::O_PATH | libc::O_DIRECTORY, true)?;
+        let metadata = metadata::check_directory(&current, false)?;
+        if metadata::identity(&metadata).0 != self.identity.0 {
+            return Err(io::Error::other("directory crosses a filesystem boundary"));
         }
         Ok(current)
     }
@@ -193,6 +233,12 @@ fn reopen_read_only(proc_fds: &File, file: &File) -> io::Result<File> {
         )
     };
     take_fd(fd)
+}
+
+/// Names a pinned directory through the process's verified procfs.
+#[cfg(target_os = "linux")]
+fn proc_directory(directory: &File) -> PathBuf {
+    PathBuf::from("/proc/self/fd").join(directory.as_raw_fd().to_string())
 }
 
 /// Formats a live process descriptor number as a procfs leaf name.

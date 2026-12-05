@@ -411,3 +411,140 @@ fn directory_race_blocks_its_dependent_children() {
     assert!(additions.next().is_none());
     assert_eq!(fs::read_dir(competing).unwrap().count(), 0);
 }
+
+/// Shows that native case variants never clobber an entry with different spelling.
+#[cfg(target_os = "linux")]
+#[test]
+fn case_variants_are_distinct_or_rejected_as_an_alias() {
+    use foldermerge::{conflict::Decision, engine::merge_with_conflicts, models::Classification};
+
+    let fixture = tempfile::tempdir().unwrap();
+    let base = fixture.path().join("base");
+    let incoming = fixture.path().join("incoming");
+    fs::create_dir(&base).unwrap();
+    fs::create_dir(&incoming).unwrap();
+    fs::write(base.join("Report"), b"keep this").unwrap();
+    fs::write(incoming.join("report"), b"incoming").unwrap();
+    let aliases = base.join("report").exists();
+
+    let result = merge_with_conflicts(&base, &incoming, |_| Ok(Decision::Approve))
+        .unwrap()
+        .next()
+        .unwrap();
+    if aliases {
+        assert!(
+            matches!(result, Err(PlanError::Execute { source, .. }) if source.to_string().contains("case alias"))
+        );
+        assert_eq!(fs::read_dir(&base).unwrap().count(), 1);
+    } else {
+        assert_eq!(result.unwrap().classification, Classification::AddedFile);
+        assert_eq!(fs::read(base.join("report")).unwrap(), b"incoming");
+    }
+    assert_eq!(fs::read(base.join("Report")).unwrap(), b"keep this");
+    assert_eq!(fs::read(incoming.join("report")).unwrap(), b"incoming");
+}
+
+/// Reports a symlink root ancestor as a setup error and leaves its target untouched.
+#[cfg(target_os = "linux")]
+#[test]
+fn write_mode_reports_symlink_ancestor_without_following_it() {
+    use std::{os::unix::fs::symlink, process::Command};
+
+    let fixture = tempfile::tempdir().unwrap();
+    let outside = fixture.path().join("outside");
+    let incoming = fixture.path().join("incoming");
+    let alias = fixture.path().join("alias");
+    fs::create_dir_all(outside.join("base")).unwrap();
+    fs::create_dir(&incoming).unwrap();
+    symlink(&outside, &alias).unwrap();
+    fs::write(incoming.join("new"), b"not copied").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_foldermerge"))
+        .arg(alias.join("base"))
+        .arg(&incoming)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let diagnostics = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        diagnostics.contains("ERROR: unsafe directory component") && diagnostics.contains("alias"),
+        "{diagnostics}"
+    );
+    let summary = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        summary.contains("Entries reported: 0") && summary.contains("Errors: 1"),
+        "{summary}"
+    );
+    assert_eq!(fs::read_dir(outside.join("base")).unwrap().count(), 0);
+}
+
+/// Reports a native path without conflating non-UTF-8 and Unicode spelling.
+#[cfg(target_os = "linux")]
+#[test]
+fn dry_run_reports_distinct_non_utf8_paths_without_writes() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt, process::Command};
+
+    let fixture = tempfile::tempdir().unwrap();
+    let base = fixture.path().join("base");
+    let incoming = fixture.path().join("incoming");
+    fs::create_dir(&base).unwrap();
+    fs::create_dir(&incoming).unwrap();
+    let names = [OsStr::from_bytes(b"file-\xff"), OsStr::new("file-\u{fffd}")];
+    for name in names {
+        fs::write(incoming.join(name), b"bytes").unwrap();
+    }
+    let output = Command::new(env!("CARGO_BIN_EXE_foldermerge"))
+        .args([&base, &incoming])
+        .arg("--dry-run")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{:?}", output.stderr);
+    let listing = String::from_utf8(output.stdout).unwrap();
+    for name in names {
+        assert!(
+            listing.contains(&format!("MISSING FILE: {:?}", Path::new(name))),
+            "{listing}"
+        );
+    }
+    assert!(listing.contains("Planned file additions: 2"));
+    assert_eq!(fs::read_dir(&base).unwrap().count(), 0);
+}
+
+/// Reports destination write permission failures without counting phantom additions.
+#[cfg(target_os = "linux")]
+#[test]
+fn denied_destination_writes_are_reported_as_errors() {
+    use std::{os::unix::fs::PermissionsExt, process::Command};
+
+    let fixture = tempfile::tempdir().unwrap();
+    let base = fixture.path().join("base");
+    let incoming = fixture.path().join("incoming");
+    fs::create_dir(&base).unwrap();
+    fs::create_dir(&incoming).unwrap();
+    fs::write(incoming.join("new"), b"bytes").unwrap();
+
+    // SAFETY: geteuid takes no arguments and does not access caller memory.
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let original = fs::metadata(&base).unwrap().permissions();
+    fs::set_permissions(&base, fs::Permissions::from_mode(0o500)).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_foldermerge"))
+        .args([&base, &incoming])
+        .output();
+    fs::set_permissions(&base, original).unwrap();
+
+    let output = result.unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let diagnostic = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        diagnostic.contains("ERROR: cannot stage file for"),
+        "{diagnostic}"
+    );
+    let summary = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        summary.contains("Files added: 0") && summary.contains("Errors: 1"),
+        "{summary}"
+    );
+    assert_eq!(fs::read_dir(base).unwrap().count(), 0);
+    assert_eq!(fs::read(incoming.join("new")).unwrap(), b"bytes");
+}

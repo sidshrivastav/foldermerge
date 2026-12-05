@@ -21,6 +21,18 @@ fn help_lists_folders_and_dry_run() {
     }
 }
 
+/// Confirms unadopted execution policies are neither advertised nor accepted.
+#[test]
+fn unsupported_policies_are_rejected_and_absent_from_help() {
+    let help = foldermerge().arg("--help").output().unwrap();
+    let help = String::from_utf8(help.stdout).unwrap();
+    for flag in ["--interactive", "--skip-existing", "--overwrite"] {
+        assert!(!help.contains(flag));
+        let output = foldermerge().args(["base", "new", flag]).output().unwrap();
+        assert_eq!(output.status.code(), Some(2));
+    }
+}
+
 /// Checks that the version comes from the package manifest.
 #[test]
 fn version_matches_package() {

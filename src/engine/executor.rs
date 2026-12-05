@@ -302,6 +302,13 @@ impl Executor {
             .map_err(|error| {
                 operation_error("recheck replacement parent for", &destination_path, error)
             })?;
+        self.base.verify_exact_path(relative).map_err(|error| {
+            operation_error(
+                "verify exact replacement path for",
+                &destination_path,
+                error,
+            )
+        })?;
         destination.verify(&self.base, relative).map_err(|error| {
             operation_error("revalidate approved base file", &destination_path, error)
         })?;
@@ -374,9 +381,9 @@ mod tests {
 
     use super::*;
 
-    /// Injects approval and an I/O failure after writing part of the replacement stage.
+    /// Simulates ENOSPC after writing part of an approved replacement stage.
     #[test]
-    fn failed_approved_copy_preserves_original_and_removes_stage() {
+    fn disk_full_is_reported_and_preserves_original_without_leaking_stage() {
         let fixture = tempfile::tempdir().unwrap();
         let base = fixture.path().join("base");
         let incoming = fixture.path().join("incoming");
@@ -385,7 +392,7 @@ mod tests {
         fs::write(base.join("changed"), b"original").unwrap();
         fs::write(incoming.join("changed"), b"replacement").unwrap();
 
-        let mut records = execute_merge(
+        let records = execute_merge(
             &base,
             &incoming,
             |_| Ok(Decision::Approve),
@@ -393,14 +400,27 @@ mod tests {
                 stage.write_all(b"partial")?;
                 assert_eq!(fs::read(base.join("changed")).unwrap(), b"original");
                 assert_eq!(fs::read_dir(&base).unwrap().count(), 2);
-                Err(io::Error::other("injected copy failure"))
+                Err(io::Error::from_raw_os_error(libc::ENOSPC))
             },
-        )
-        .unwrap();
-        assert!(
-            matches!(records.next(), Some(Err(PlanError::Execute { source, .. })) if source.to_string() == "injected copy failure")
         );
-        assert!(records.next().is_none());
+        use crate::report::{ReportMode, RunStatus, write_report};
+        let mut output = Vec::new();
+        let mut diagnostics = Vec::new();
+        assert_eq!(
+            write_report(ReportMode::Merge, records, &mut output, &mut diagnostics).unwrap(),
+            RunStatus::Failed
+        );
+        let listing = String::from_utf8(output).unwrap();
+        let diagnostics = String::from_utf8(diagnostics).unwrap();
+        assert!(
+            listing.contains("Files replaced: 0") && listing.contains("Errors: 1"),
+            "{listing}"
+        );
+        assert!(
+            diagnostics.contains("ERROR:")
+                && diagnostics.contains(&format!("(os error {})", libc::ENOSPC)),
+            "{diagnostics}"
+        );
         assert_eq!(fs::read(base.join("changed")).unwrap(), b"original");
         assert_eq!(fs::read(incoming.join("changed")).unwrap(), b"replacement");
         assert_eq!(fs::read_dir(&base).unwrap().count(), 1);
@@ -446,5 +466,41 @@ mod tests {
         assert_eq!(fs::read_link(base.join("changed")).unwrap(), target);
         assert_eq!(fs::read(&target).unwrap(), b"outside");
         assert_eq!(fs::read_dir(&base).unwrap().count(), 2);
+    }
+
+    /// Refuses a renamed case variant even when the rename occurs during staging.
+    #[test]
+    fn renamed_case_variant_invalidates_the_approved_path() {
+        let fixture = tempfile::tempdir().unwrap();
+        let base = fixture.path().join("base");
+        let incoming = fixture.path().join("incoming");
+        fs::create_dir(&base).unwrap();
+        fs::create_dir(&incoming).unwrap();
+        fs::write(base.join("changed"), b"original").unwrap();
+        fs::write(incoming.join("changed"), b"replacement").unwrap();
+
+        let result = execute_merge(
+            &base,
+            &incoming,
+            |_| Ok(Decision::Approve),
+            |source, stage| {
+                source.copy_into(stage)?;
+                fs::rename(base.join("changed"), base.join("intermediate")).unwrap();
+                fs::rename(base.join("intermediate"), base.join("Changed")).unwrap();
+                Ok(())
+            },
+        )
+        .unwrap()
+        .next()
+        .unwrap();
+        assert!(matches!(
+            result,
+            Err(PlanError::Execute {
+                operation: "verify exact replacement path for",
+                ..
+            })
+        ));
+        assert_eq!(fs::read(base.join("Changed")).unwrap(), b"original");
+        assert_eq!(fs::read_dir(&base).unwrap().count(), 1);
     }
 }

@@ -9,12 +9,12 @@ use std::{
         fd::AsRawFd,
         unix::fs::{MetadataExt, PermissionsExt},
     },
-    path::{Component, PathBuf},
+    path::Component,
 };
 
 use crate::constants::{ADDED_DIRECTORY_MODE, ADDED_FILE_MODE, REPLACEMENT_STAGE_PREFIX};
 
-use super::{component_name, descriptor_name, open_tmpfile};
+use super::{component_name, descriptor_name, open_tmpfile, proc_directory};
 
 /// Opens the process's procfs descriptor directory and verifies its filesystem type.
 pub(crate) fn open_proc_fds() -> io::Result<File> {
@@ -125,7 +125,7 @@ impl<'a> ReplacementStage<'a> {
     ///
     /// The borrow keeps the checked descriptor live until publication or cleanup.
     pub(crate) fn create(parent: &'a File) -> io::Result<Self> {
-        let directory = proc_parent(parent);
+        let directory = proc_directory(parent);
         let stage = tempfile::Builder::new()
             .prefix(REPLACEMENT_STAGE_PREFIX)
             .permissions(std::fs::Permissions::from_mode(ADDED_FILE_MODE))
@@ -146,15 +146,10 @@ impl<'a> ReplacementStage<'a> {
     pub(crate) fn replace(self, name: &OsStr) -> io::Result<()> {
         component_name(Component::Normal(name))?;
         self.stage
-            .persist(proc_parent(self.parent).join(name))
+            .persist(proc_directory(self.parent).join(name))
             .map(|_| ())
             .map_err(|error| error.error)
     }
-}
-
-/// Names the pinned destination directory through the process's verified procfs.
-fn proc_parent(parent: &File) -> PathBuf {
-    PathBuf::from("/proc/self/fd").join(parent.as_raw_fd().to_string())
 }
 
 /// Converts a syscall status into its original operating system error.

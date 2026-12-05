@@ -16,9 +16,11 @@ With `--dry-run`, both paths must be existing, non-overlapping directories. The 
 
 Without `--dry-run`, missing files and directories are added to the base. At a terminal, each changed regular file prompts with its relative path and both sizes. Enter `Y` to replace that file, press Enter or enter `N` to preserve it, or enter `Q` to stop. EOF also stops the merge. Without terminal input and prompt output, changed files are reported and preserved. Type conflicts are always preserved.
 
-An approval applies to the versions compared for that one path. If either file changes before publication, the executor can reject the stale approval. Approved replacements become visible atomically by rename. Keep the selected trees stable because an external writer can race with the final checks.
+An approval applies to the versions compared for that one path. On a case-folding filesystem, a differently spelled destination is preserved. Approved replacements require enumeration access to the destination path's parent directories. If either file changes before publication, the executor can reject the stale approval. Approved replacements become visible atomically by rename. Keep the selected trees stable because an external writer can race with the final checks.
 
 A completed run exits 0, including when replacements are declined or skipped. Cancellation exits 1 and leaves completed changes in place. Setup, scan, copy, publication, and output errors are reported to standard error and exit 1. Independent entries can still be processed after an entry fails, and completed additions remain in place. Clap returns status 0 for help and version, and status 2 for invalid arguments.
+
+The summary counts reported entries by outcome. Dry-run lists prospective additions and pending approvals. Merge counts only files and directories actually added and files actually replaced. It gives separate counts for identical files, changed conflicts skipped, type conflicts, unsupported entries, matching directories, and errors. The total for changed conflicts skipped includes declined files and files skipped for lack of a terminal. A failed path contributes to errors, and pruned descendants contribute no records. Cancellation has its own outcome. A prompt I/O failure also contributes one error.
 
 Write mode requires Linux with checked directory lookups, procfs, and destination filesystem support for anonymous staging and exclusive linking. It rejects untrusted writable directory ancestry and mount crossings below either root. New and replaced files use owner-only permissions subject to umask. Keep both roots and their ancestry stable. File publication is atomic, and this milestone provides no fsync durability. Reads can update access timestamps according to filesystem policy. See docs/RULES.md for mount limitations and future options.
 
@@ -69,7 +71,7 @@ RUSTDOCFLAGS='-D warnings' cargo doc --locked --no-deps --document-private-items
 cargo build --release --locked
 ```
 
-For a manual check, create two disposable folders. The preview lists the planned additions and conflicts. The second run adds the nested file and empty directory. Try `N` at the prompt for `changed`, then rerun interactively and try `Y`.
+For a manual check, create two disposable folders. The preview reports one planned file addition, two planned directory additions, one changed file awaiting approval, one identical file, and one type conflict. The noninteractive run adds those three entries and counts one changed conflict skipped for lack of a terminal. The final interactive run lets you try `N` or `Y` on `changed`.
 
 ```sh
 sample=$(mktemp -d)
@@ -79,12 +81,13 @@ printf %s added > "$sample/new/nested/added"
 printf %s before > "$sample/base/changed"
 printf %s 'after!' > "$sample/new/changed"
 cargo run --locked -- "$sample/base" "$sample/new" --dry-run
+cargo run --locked -- "$sample/base" "$sample/new" </dev/null
 cargo run --locked -- "$sample/base" "$sample/new"
 find "$sample/base" "$sample/new" -mindepth 1 -print | sort
 ```
 
 ## Verification status
 
-M01 through M05 were verified on openSUSE Tumbleweed 20261202 with Rust and Cargo 1.100.1. See docs/BUILD_STATUS.md for the initial scaffold verification.
+M01 through M06 were verified on openSUSE Tumbleweed 20261202 with Rust and Cargo 1.100.1. See docs/BUILD_STATUS.md for the initial scaffold verification.
 
-The pinned Clippy lint flagged an undocumented private function and struct field in a disposable probe, but missed a function declared inside another function. During review, inspect changed Rust function bodies and require documentation on locally declared items before merging. The M05 code contains no locally declared items that require documentation.
+The pinned Clippy lint flagged an undocumented private function and struct field in a disposable probe, but missed a function declared inside another function. During review, inspect changed Rust function bodies and require documentation on locally declared items before merging. The M06 code contains no locally declared items that require documentation.
