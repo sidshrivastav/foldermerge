@@ -42,9 +42,9 @@ fn invalid_arguments_fail() {
     }
 }
 
-/// Checks that both modes report failure and preserve the contents of both folders.
+/// Checks that normal mode reports failure and preserves both folders.
 #[test]
-fn unavailable_operations_leave_both_folders_unchanged() {
+fn unavailable_merge_leaves_both_folders_unchanged() {
     let fixture = tempfile::tempdir().unwrap();
     let base = fixture.path().join("base folder");
     let new = fixture.path().join("new folder");
@@ -53,27 +53,18 @@ fn unavailable_operations_leave_both_folders_unchanged() {
     fs::write(base.join("base.txt"), b"base data").unwrap();
     fs::write(new.join("new.txt"), b"incoming data").unwrap();
 
-    for (options, message) in [
-        (&[][..], "Merging is not implemented yet."),
-        (
-            &["--dry-run"][..],
-            "Dry-run preview is not implemented yet.",
-        ),
-    ] {
-        let output = foldermerge()
-            .arg(&base)
-            .arg(&new)
-            .args(options)
-            .output()
-            .unwrap();
-        assert_eq!(output.status.code(), Some(1));
-        assert!(output.stdout.is_empty());
-        assert!(String::from_utf8(output.stderr).unwrap().contains(message));
-        assert_eq!(fs::read_dir(&base).unwrap().count(), 1);
-        assert_eq!(fs::read_dir(&new).unwrap().count(), 1);
-        assert_eq!(fs::read(base.join("base.txt")).unwrap(), b"base data");
-        assert_eq!(fs::read(new.join("new.txt")).unwrap(), b"incoming data");
-    }
+    let output = foldermerge().args([&base, &new]).output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("Merging is not implemented yet.")
+    );
+    assert_eq!(fs::read_dir(&base).unwrap().count(), 1);
+    assert_eq!(fs::read_dir(&new).unwrap().count(), 1);
+    assert_eq!(fs::read(base.join("base.txt")).unwrap(), b"base data");
+    assert_eq!(fs::read(new.join("new.txt")).unwrap(), b"incoming data");
 }
 
 /// Checks that a native Linux path containing invalid UTF-8 reaches the CLI.

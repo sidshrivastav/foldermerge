@@ -35,9 +35,17 @@ Scanner -> comparison -> add/identical/conflict -> one prompt coordinator -> bou
 
 ## CLI milestone (confirmed)
 
-The requested M01 interface accepts two required native paths, `BASE` and `NEW`, stored as `PathBuf`. Clap exposes help, version and `--dry-run`. This milestone parses arguments without opening either path. Normal operation reports that merging is unavailable and fails. Dry-run also fails until a read-only preview can be generated. Both requests leave the supplied paths untouched.
+The requested M01 interface accepts two required native paths, `BASE` and `NEW`, stored as `PathBuf`. Clap exposes help, version and `--dry-run`. Normal operation reports that merging is unavailable and fails.
 
 `bytes_to_kib` converts bytes to fractional binary kibibytes for display. Keep the original `u64` byte count for exact comparisons.
+
+## Read-only planning milestone (confirmed)
+
+M02 implements the requested dry-run listing. Following the suggested safety defaults in OPEN_QUESTIONS.md, it requires two existing directories, rejects symlinks in either root path, and rejects equal or nested roots. Unix root validation also checks device and inode identity against the other root's validated path components. Walkdir enumerates only the incoming tree, in discovery order with parents first. Each path maps to the base through its native relative components. The planner streams metadata-based classifications, preserves empty directories as missing-directory records, reports skipped incoming links and special files, and prunes subtrees at destination conflicts or failed lookups.
+
+Conflicts and skips are preview records. Traversal and inspection errors are reported and yield a failed dry run. Independent branches can still be listed. The planner never opens regular file contents or performs a merge.
+
+M02 assumes trusted, quiescent trees. Path checks and traversal are separate lookups, so concurrent mutations can make the preview stale or redirect a lookup. Mount points are traversed, and overlap hidden by mounts inside the selected trees is outside the root checks. Directory reads can update access timestamps depending on filesystem policy.
 
 ## Terminal screens and flow (proposed)
 

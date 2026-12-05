@@ -1,4 +1,7 @@
-//! Shared FolderMerge utilities for use by future merge and reporting code.
+//! FolderMerge's read-only planning engine and shared display utilities.
 #![deny(missing_docs)]
 
 pub mod constants;
+pub mod engine;
+pub mod error;
+pub mod models;
