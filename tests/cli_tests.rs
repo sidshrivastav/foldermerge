@@ -1,7 +1,7 @@
 //! Exercises the compiled CLI with disposable folders and checks display units.
 #![deny(missing_docs)]
 
-use std::{fs, process::Command};
+use std::process::Command;
 
 use foldermerge::constants::bytes_to_kib;
 
@@ -42,31 +42,6 @@ fn invalid_arguments_fail() {
     }
 }
 
-/// Checks that normal mode reports failure and preserves both folders.
-#[test]
-fn unavailable_merge_leaves_both_folders_unchanged() {
-    let fixture = tempfile::tempdir().unwrap();
-    let base = fixture.path().join("base folder");
-    let new = fixture.path().join("new folder");
-    fs::create_dir(&base).unwrap();
-    fs::create_dir(&new).unwrap();
-    fs::write(base.join("base.txt"), b"base data").unwrap();
-    fs::write(new.join("new.txt"), b"incoming data").unwrap();
-
-    let output = foldermerge().args([&base, &new]).output().unwrap();
-    assert_eq!(output.status.code(), Some(1));
-    assert!(output.stdout.is_empty());
-    assert!(
-        String::from_utf8(output.stderr)
-            .unwrap()
-            .contains("Merging is not implemented yet.")
-    );
-    assert_eq!(fs::read_dir(&base).unwrap().count(), 1);
-    assert_eq!(fs::read_dir(&new).unwrap().count(), 1);
-    assert_eq!(fs::read(base.join("base.txt")).unwrap(), b"base data");
-    assert_eq!(fs::read(new.join("new.txt")).unwrap(), b"incoming data");
-}
-
 /// Checks that a native Linux path containing invalid UTF-8 reaches the CLI.
 #[cfg(unix)]
 #[test]
@@ -76,13 +51,14 @@ fn paths_can_contain_non_utf8_bytes() {
     let output = foldermerge()
         .arg(OsStr::from_bytes(b"base-\xff"))
         .arg(OsStr::from_bytes(b"new-\xfe"))
+        .arg("--dry-run")
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(1));
     assert!(
         String::from_utf8(output.stderr)
             .unwrap()
-            .contains("Merging is not implemented yet.")
+            .contains("cannot inspect")
     );
 }
 

@@ -1,4 +1,4 @@
-//! Native paths and classifications produced by read-only planning.
+//! Native paths and classifications produced by planning and additions.
 
 use std::{fmt, fs::FileType, path::PathBuf};
 
@@ -53,6 +53,10 @@ pub enum Classification {
     IdenticalFile,
     /// The two regular files differed in size or contents.
     ChangedFile,
+    /// A missing regular file was staged and published.
+    AddedFile,
+    /// A missing directory was created.
+    AddedDirectory,
     /// Both entries are directories, so their children can be examined.
     MatchingDirectory,
     /// The destination blocks this entry and any children from being planned.
@@ -74,6 +78,8 @@ impl fmt::Display for Classification {
             Self::MissingDirectory => formatter.write_str("MISSING DIRECTORY"),
             Self::IdenticalFile => formatter.write_str("SKIP (identical file)"),
             Self::ChangedFile => formatter.write_str("CONFLICT (changed file)"),
+            Self::AddedFile => formatter.write_str("ADD FILE"),
+            Self::AddedDirectory => formatter.write_str("ADD DIRECTORY"),
             Self::MatchingDirectory => formatter.write_str("MATCHING DIRECTORY"),
             Self::TypeConflict {
                 incoming,
@@ -89,7 +95,7 @@ impl fmt::Display for Classification {
     }
 }
 
-/// A preview record in incoming traversal order.
+/// A plan or execution record in incoming traversal order.
 #[derive(Debug, Eq, PartialEq)]
 pub struct PlanEntry {
     /// A nonempty relative path with only normal native components.

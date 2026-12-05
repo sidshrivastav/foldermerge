@@ -13,7 +13,7 @@ use crate::{
 
 use super::{
     comparator::Comparator,
-    scanner::{incoming_entries, relative_path, validate_root},
+    scanner::{Root, incoming_entries, relative_path, validate_root},
 };
 
 /// Validates two existing roots and streams preview entries in incoming discovery order.
@@ -36,6 +36,12 @@ pub fn plan_merge(
     base: &Path,
     incoming: &Path,
 ) -> Result<impl Iterator<Item = Result<PlanEntry, PlanError>> + use<>, PlanError> {
+    let (base, incoming) = validated_roots(base, incoming)?;
+    Ok(plan_validated(base.path, incoming.path))
+}
+
+/// Performs the shared root validation before planning or opening write anchors.
+pub(super) fn validated_roots(base: &Path, incoming: &Path) -> Result<(Root, Root), PlanError> {
     let base = validate_root(base)?;
     let incoming = validate_root(incoming)?;
     if base.overlaps(&incoming) {
@@ -44,12 +50,18 @@ pub fn plan_merge(
             incoming: incoming.path,
         });
     }
-    let (base, incoming) = (base.path, incoming.path);
+    Ok((base, incoming))
+}
 
+/// Streams the plan for already validated absolute root paths.
+pub(super) fn plan_validated(
+    base: PathBuf,
+    incoming: PathBuf,
+) -> impl Iterator<Item = Result<PlanEntry, PlanError>> {
     let mut entries = incoming_entries(&incoming);
     let mut comparator = Comparator::default();
     let mut missing_ancestor: Option<PathBuf> = None;
-    Ok(iter::from_fn(move || {
+    iter::from_fn(move || {
         let entry = match entries.next()? {
             Ok(entry) => entry,
             Err(error) => return Some(Err(PlanError::Walk(error))),
@@ -93,7 +105,7 @@ pub fn plan_merge(
             relative_path: relative.to_owned(),
             classification,
         }))
-    }))
+    })
 }
 
 /// Reads destination metadata without following its final component.

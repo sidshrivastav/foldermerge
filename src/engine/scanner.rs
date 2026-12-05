@@ -22,6 +22,15 @@ pub(super) struct Root {
 }
 
 impl Root {
+    /// Returns the last validated device and inode of a Linux root.
+    #[cfg(target_os = "linux")]
+    pub(super) fn identity(&self) -> (u64, u64) {
+        *self
+            .identities
+            .last()
+            .expect("an absolute Linux root includes its root directory")
+    }
+
     /// Detects equal or nested paths, including Unix aliases of checked directories.
     pub(super) fn overlaps(&self, other: &Self) -> bool {
         if self.path.starts_with(&other.path) || other.path.starts_with(&self.path) {

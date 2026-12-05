@@ -10,9 +10,11 @@ use std::{
 };
 
 #[cfg(unix)]
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 
-use crate::{constants::COMPARISON_CHUNK_BYTES, error::PlanError};
+use crate::{
+    constants::COMPARISON_CHUNK_BYTES, error::PlanError, filesystem::metadata::same_version,
+};
 
 /// Owns the scratch space reused for all equal-length pairs in one plan.
 #[derive(Default)]
@@ -172,23 +174,6 @@ fn current_file_metadata(path: &Path) -> Result<Metadata, PlanError> {
             source,
         }),
     }
-}
-
-/// Tests whether the handle or path still has the same Unix identity and timestamps.
-#[cfg(unix)]
-fn same_version(expected: &Metadata, observed: &Metadata) -> bool {
-    expected.dev() == observed.dev()
-        && expected.ino() == observed.ino()
-        && expected.mtime() == observed.mtime()
-        && expected.mtime_nsec() == observed.mtime_nsec()
-        && expected.ctime() == observed.ctime()
-        && expected.ctime_nsec() == observed.ctime_nsec()
-}
-
-/// Checks modification time where Unix inode and status-change metadata are unavailable.
-#[cfg(not(unix))]
-fn same_version(expected: &Metadata, observed: &Metadata) -> bool {
-    matches!((expected.modified(), observed.modified()), (Ok(expected), Ok(observed)) if expected == observed)
 }
 
 /// Reports a truncated stream as a changed file and preserves other read failures.

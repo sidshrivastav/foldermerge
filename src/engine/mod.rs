@@ -1,7 +1,9 @@
-//! Read-only scanning and planning for trusted, quiescent directory trees.
+//! Scanning, planning, and additions for trusted, quiescent directory trees.
 
 mod comparator;
+mod executor;
 mod planner;
 mod scanner;
 
+pub use executor::merge_additions;
 pub use planner::plan_merge;

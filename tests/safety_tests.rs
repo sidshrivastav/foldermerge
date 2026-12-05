@@ -259,3 +259,155 @@ fn destination_lookup_failure_does_not_classify_children_as_missing() {
         assert!(!preview.contains("blocked"), "{preview}");
     }
 }
+
+/// Ensures that a file created after planning starts survives an addition attempt.
+#[cfg(target_os = "linux")]
+#[test]
+fn destination_appearing_after_planning_is_never_clobbered() {
+    use foldermerge::{engine::merge_additions, models::Classification};
+
+    let fixture = tempfile::tempdir().unwrap();
+    let base = fixture.path().join("base");
+    let incoming = fixture.path().join("incoming");
+    fs::create_dir(&base).unwrap();
+    fs::create_dir_all(incoming.join("parent")).unwrap();
+    fs::write(incoming.join("parent/contested"), b"incoming bytes").unwrap();
+    let mut additions = merge_additions(&base, &incoming).unwrap();
+    let first = additions.next().unwrap().unwrap();
+    assert_eq!(first.classification, Classification::AddedDirectory);
+    assert_eq!(first.relative_path, Path::new("parent"));
+
+    // The planner has already observed that the whole destination subtree was
+    // missing. Its next child record still requests an addition.
+    fs::write(base.join("parent/contested"), b"concurrent winner").unwrap();
+    let next = additions.next().unwrap();
+    assert!(matches!(
+        next,
+        Err(PlanError::Execute { source, .. })
+            if source.kind() == std::io::ErrorKind::AlreadyExists
+    ));
+    assert!(additions.next().is_none());
+    assert_eq!(
+        fs::read(base.join("parent/contested")).unwrap(),
+        b"concurrent winner"
+    );
+    assert_eq!(fs::read_dir(base.join("parent")).unwrap().count(), 1);
+    assert_eq!(
+        fs::read(incoming.join("parent/contested")).unwrap(),
+        b"incoming bytes"
+    );
+}
+
+/// Refuses a symlink substituted for a planned directory between execution steps.
+#[cfg(target_os = "linux")]
+#[test]
+fn substituted_destination_parent_never_redirects_an_addition() {
+    use foldermerge::engine::merge_additions;
+    use std::os::unix::fs::symlink;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let base = fixture.path().join("base");
+    let incoming = fixture.path().join("incoming");
+    let outside = fixture.path().join("outside");
+    fs::create_dir(&base).unwrap();
+    fs::create_dir(&outside).unwrap();
+    fs::create_dir_all(incoming.join("parent")).unwrap();
+    fs::write(incoming.join("parent/file"), b"incoming").unwrap();
+
+    let mut additions = merge_additions(&base, &incoming).unwrap();
+    assert!(additions.next().unwrap().is_ok());
+    fs::rename(base.join("parent"), base.join("moved")).unwrap();
+    symlink(&outside, base.join("parent")).unwrap();
+
+    assert!(matches!(
+        additions.next().unwrap(),
+        Err(PlanError::Execute { .. })
+    ));
+    assert!(additions.next().is_none());
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(base.join("moved")).unwrap().count(), 0);
+    assert_eq!(fs::read_link(base.join("parent")).unwrap(), outside);
+}
+
+/// Rejects a writable destination ancestor while allowing an independent addition.
+#[cfg(target_os = "linux")]
+#[test]
+fn refuses_unsafe_ancestor_and_reports_partial_completion() {
+    use std::{os::unix::fs::PermissionsExt, process::Command};
+
+    let fixture = tempfile::tempdir().unwrap();
+    let base = fixture.path().join("base");
+    let incoming = fixture.path().join("incoming");
+    fs::create_dir_all(base.join("unsafe")).unwrap();
+    fs::set_permissions(base.join("unsafe"), fs::Permissions::from_mode(0o777)).unwrap();
+    fs::create_dir_all(incoming.join("unsafe")).unwrap();
+    fs::write(incoming.join("unsafe/file"), b"no write").unwrap();
+    fs::write(incoming.join("independent"), b"allowed").unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_foldermerge"))
+        .args([&base, &incoming])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        error.contains("unsafe directory ownership, permissions, or type"),
+        "{error}"
+    );
+    assert!(error.contains("unsafe/file"), "{error}");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("Additions incomplete"));
+    assert_eq!(fs::read_dir(base.join("unsafe")).unwrap().count(), 0);
+    assert_eq!(fs::read(base.join("independent")).unwrap(), b"allowed");
+}
+
+/// Checks that write mode rejects overlapping root arguments before any addition.
+#[cfg(target_os = "linux")]
+#[test]
+fn execution_rejects_overlapping_roots_before_writes() {
+    use foldermerge::engine::merge_additions;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let base = fixture.path().join("base");
+    let incoming = base.join("nested");
+    fs::create_dir_all(&incoming).unwrap();
+    fs::write(incoming.join("source"), b"original").unwrap();
+
+    assert!(matches!(
+        merge_additions(&base, &incoming),
+        Err(PlanError::OverlappingRoots { .. })
+    ));
+    assert_eq!(fs::read_dir(&base).unwrap().count(), 1);
+    assert_eq!(fs::read(incoming.join("source")).unwrap(), b"original");
+}
+
+/// Refuses to add children below a directory created by a competing process.
+#[cfg(target_os = "linux")]
+#[test]
+fn directory_race_blocks_its_dependent_children() {
+    use foldermerge::{engine::merge_additions, models::Classification};
+
+    let fixture = tempfile::tempdir().unwrap();
+    let base = fixture.path().join("base");
+    let incoming = fixture.path().join("incoming");
+    fs::create_dir(&base).unwrap();
+    fs::create_dir_all(incoming.join("parent/contested/nested")).unwrap();
+    fs::write(
+        incoming.join("parent/contested/nested/child"),
+        b"do not adopt",
+    )
+    .unwrap();
+    let mut additions = merge_additions(&base, &incoming).unwrap();
+    let first = additions.next().unwrap().unwrap();
+    assert_eq!(first.classification, Classification::AddedDirectory);
+    assert_eq!(first.relative_path, Path::new("parent"));
+
+    let competing = base.join("parent/contested");
+    fs::create_dir(&competing).unwrap();
+    assert!(matches!(
+        additions.next().unwrap(),
+        Err(PlanError::Execute { source, .. })
+            if source.kind() == std::io::ErrorKind::AlreadyExists
+    ));
+    assert!(additions.next().is_none());
+    assert_eq!(fs::read_dir(competing).unwrap().count(), 0);
+}

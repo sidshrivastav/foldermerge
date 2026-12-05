@@ -1,6 +1,6 @@
 # FolderMerge
 
-A Linux-first Rust CLI for non-destructive directory merging. openSUSE is the first build target. The current milestone provides a read-only merge preview. Read AGENTS.md and docs/RULES.md before coding.
+A Linux-first Rust CLI for non-destructive directory merging. openSUSE is the first build target. The current milestone adds missing files and directories and provides a read-only preview. Read AGENTS.md and docs/RULES.md before coding.
 
 ## Usage
 
@@ -14,9 +14,11 @@ foldermerge --version
 
 With `--dry-run`, both paths must be existing, non-overlapping directories. The preview walks the incoming tree and lists missing files and directories, matching directories, and type conflicts. Empty directories are included. For same-path regular files, the preview prints `SKIP` for identical bytes and `CONFLICT` for a size or content difference. Equal-size files are compared byte for byte using two reusable 64 KiB buffers. The preview reports skipped incoming links and special files and omits descendants of blocked destinations. Paths are quoted and escaped to keep control characters and non-UTF-8 bytes distinguishable.
 
-A completed preview exits 0, including when it lists conflicts or skipped entries. Root validation, scan and output errors are reported to standard error and exit 1. An incomplete scan can still list independent entries. Without `--dry-run`, the command reports that merging is unimplemented and exits 1. Clap returns status 0 for help and version, and status 2 for invalid arguments.
+Without `--dry-run`, missing files and directories are added to the base. Existing entries are preserved, including type and content conflicts. Files become visible only after the staged copy passes validation and the destination name is still available.
 
-Use trusted trees that remain stable for the duration of the scan. The planner rejects symlinks in either root path and prunes blocked destination branches. On Linux, comparison also rejects a symlink at the final component when opening a file. It reports observable changes to either file, but concurrent changes can invalidate the preview. Reads can update access timestamps according to filesystem policy. See docs/RULES.md for mount limitations and future options.
+A completed run exits 0, including when it lists conflicts or skipped entries. Setup, scan, copy, publication, and output errors are reported to standard error and exit 1. Independent entries can still be processed after an entry fails, and completed additions remain in place. Clap returns status 0 for help and version, and status 2 for invalid arguments.
+
+Write mode requires Linux with checked directory lookups, procfs, and destination filesystem support for anonymous staging and exclusive linking. It rejects untrusted writable directory ancestry and mount crossings below either root. New entries use owner-only permissions subject to umask. Keep both roots and their ancestry stable. File publication is atomic, and this milestone provides no fsync durability. Reads can update access timestamps according to filesystem policy. See docs/RULES.md for mount limitations and future options.
 
 ## Install
 
@@ -65,20 +67,22 @@ RUSTDOCFLAGS='-D warnings' cargo doc --locked --no-deps --document-private-items
 cargo build --release --locked
 ```
 
-For a manual check, create two disposable folders. The preview lists a missing file, an empty directory, an identical pair, an equal-size conflict and a type conflict. The final command shows which paths still exist in each tree.
+For a manual check, create two disposable folders. The preview lists the planned additions and conflicts. The second run adds the nested file and empty directory while preserving the conflicting base entries.
 
 ```sh
 sample=$(mktemp -d)
-mkdir -p "$sample/base" "$sample/new/empty" "$sample/new/blocked"
-touch "$sample/base/shared" "$sample/new/shared" "$sample/base/blocked" "$sample/new/added"
+mkdir -p "$sample/base" "$sample/new/empty" "$sample/new/blocked" "$sample/new/nested"
+touch "$sample/base/shared" "$sample/new/shared" "$sample/base/blocked"
+printf %s added > "$sample/new/nested/added"
 printf %s before > "$sample/base/changed"
 printf %s 'after!' > "$sample/new/changed"
 cargo run --locked -- "$sample/base" "$sample/new" --dry-run
+cargo run --locked -- "$sample/base" "$sample/new"
 find "$sample/base" "$sample/new" -mindepth 1 -print | sort
 ```
 
 ## Verification status
 
-M01 through M03 were verified on openSUSE Tumbleweed 20261202 with Rust and Cargo 1.100.1. See docs/BUILD_STATUS.md for the initial scaffold verification.
+M01 through M04 were verified on openSUSE Tumbleweed 20261202 with Rust and Cargo 1.100.1. See docs/BUILD_STATUS.md for the initial scaffold verification.
 
-The pinned Clippy lint flagged an undocumented private function and struct field in a disposable probe, but missed a function declared inside another function. During review, inspect changed Rust function bodies and require documentation on locally declared items before merging. The M03 code contains no locally declared items that require documentation.
+The pinned Clippy lint flagged an undocumented private function and struct field in a disposable probe, but missed a function declared inside another function. During review, inspect changed Rust function bodies and require documentation on locally declared items before merging. The M04 code contains no locally declared items that require documentation.

@@ -13,3 +13,11 @@ pub(crate) const COMPARISON_CHUNK_BYTES: usize = 64 * BYTES_PER_KIB as usize;
 pub fn bytes_to_kib(bytes: u64) -> f64 {
     bytes as f64 / f64::from(BYTES_PER_KIB)
 }
+
+/// Owner-only creation mode for staged regular files, subject to umask.
+#[cfg(target_os = "linux")]
+pub(crate) const ADDED_FILE_MODE: libc::mode_t = 0o600;
+
+/// Owner-only creation and search mode for new directories, subject to umask.
+#[cfg(target_os = "linux")]
+pub(crate) const ADDED_DIRECTORY_MODE: libc::mode_t = 0o700;

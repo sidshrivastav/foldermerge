@@ -1,13 +1,17 @@
-//! Parses native folder paths and prints the read-only merge preview.
+//! Parses native paths and reports previews or executed additions.
 
 use std::{
     io::{self, Write},
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::ExitCode,
 };
 
 use clap::Parser;
-use foldermerge::engine::plan_merge;
+use foldermerge::{
+    engine::{merge_additions, plan_merge},
+    error::PlanError,
+    models::PlanEntry,
+};
 
 /// The folder paths and operation selected on the command line.
 #[derive(Parser)]
@@ -28,22 +32,24 @@ struct Arguments {
 
 /// Parses process arguments and dispatches the selected operation.
 ///
-/// Clap handles help, version, and argument errors. Only dry runs inspect paths.
+/// Clap handles help, version, and argument errors.
 pub(crate) fn run() -> ExitCode {
     let arguments = Arguments::parse();
     if arguments.dry_run {
-        return print_preview(&arguments.base, &arguments.new);
+        return print_records(plan_merge(&arguments.base, &arguments.new), true);
     }
-    eprintln!("Merging is not implemented yet. No changes were made.");
-    ExitCode::FAILURE
+    print_records(merge_additions(&arguments.base, &arguments.new), false)
 }
 
-/// Streams the plan to standard output and diagnostics to standard error.
+/// Streams dry-run or execution records to stdout and diagnostics to stderr.
 ///
-/// Returns failure for invalid roots, an incomplete scan, or a failed write to
-/// standard output. Ordinary skips and conflicts are valid preview records.
-fn print_preview(base: &Path, incoming: &Path) -> ExitCode {
-    let entries = match plan_merge(base, incoming) {
+/// Returns failure for setup, scan, execution, or output errors. Stops advancing
+/// the iterator if output fails, so no further additions are attempted.
+fn print_records(
+    results: Result<impl Iterator<Item = Result<PlanEntry, PlanError>>, PlanError>,
+    dry_run: bool,
+) -> ExitCode {
+    let entries = match results {
         Ok(entries) => entries,
         Err(error) => {
             eprintln!("error: {error}");
@@ -60,7 +66,7 @@ fn print_preview(base: &Path, incoming: &Path) -> ExitCode {
                     "{}: {:?}",
                     entry.classification, entry.relative_path
                 ) {
-                    eprintln!("error: cannot write preview: {error}");
+                    eprintln!("error: cannot write report: {error}");
                     return ExitCode::FAILURE;
                 }
             }
@@ -70,13 +76,14 @@ fn print_preview(base: &Path, incoming: &Path) -> ExitCode {
             }
         }
     }
-    let summary = if complete {
-        "Dry run complete. No changes were made."
-    } else {
-        "Dry run incomplete. No changes were made."
+    let summary = match (dry_run, complete) {
+        (true, true) => "Dry run complete. No changes were made.",
+        (true, false) => "Dry run incomplete. No changes were made.",
+        (false, true) => "Additions complete. Existing entries were preserved.",
+        (false, false) => "Additions incomplete. Completed additions remain in place.",
     };
     if let Err(error) = writeln!(output, "{summary}").and_then(|()| output.flush()) {
-        eprintln!("error: cannot write preview: {error}");
+        eprintln!("error: cannot write report: {error}");
         return ExitCode::FAILURE;
     }
     if complete {

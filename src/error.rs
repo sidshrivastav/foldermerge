@@ -1,4 +1,4 @@
-//! Reports validation, traversal, and comparison failures.
+//! Reports validation, traversal, comparison, and execution failures.
 
 use std::{error::Error, fmt, io, path::PathBuf};
 
@@ -21,6 +21,15 @@ pub enum PlanError {
     },
     /// A source or destination changed while it was being inspected or compared.
     FileChanged(PathBuf),
+    /// A checked addition or its setup failed.
+    Execute {
+        /// The operation that failed.
+        operation: &'static str,
+        /// The source or destination path involved in the operation.
+        path: PathBuf,
+        /// The operating system or safety check error.
+        source: io::Error,
+    },
     /// A required directory component was empty, a symlink, or another non-directory.
     UnsafeRoot(PathBuf),
     /// The roots are equal or one contains the other.
@@ -49,6 +58,13 @@ impl fmt::Display for PlanError {
             Self::FileChanged(path) => {
                 write!(formatter, "file changed during comparison: {path:?}")
             }
+            Self::Execute {
+                operation,
+                path,
+                source,
+            } => {
+                write!(formatter, "cannot {operation} {path:?}: {source}")
+            }
             Self::UnsafeRoot(path) => write!(
                 formatter,
                 "unsafe directory component {path:?}: expected a real directory"
@@ -74,7 +90,9 @@ impl Error for PlanError {
     /// Preserves underlying filesystem errors for callers that inspect the cause.
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
-            Self::Inspect { source, .. } | Self::ReadFile { source, .. } => Some(source),
+            Self::Inspect { source, .. }
+            | Self::ReadFile { source, .. }
+            | Self::Execute { source, .. } => Some(source),
             Self::Walk(source) => Some(source),
             _ => None,
         }

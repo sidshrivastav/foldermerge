@@ -117,3 +117,78 @@ fn dry_run_lists_plan_and_preserves_trees() {
     assert!(!listing.contains("base-only"));
     assert_eq!((snapshot(&base), snapshot(&incoming)), before);
 }
+
+/// Runs additions through the CLI and checks content, empty directories, and skips.
+#[cfg(target_os = "linux")]
+#[test]
+fn merge_adds_nested_files_and_empty_directories_without_replacing_anything() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    let fixture = tempfile::tempdir().unwrap();
+    let base = fixture.path().join("base");
+    let incoming = fixture.path().join("incoming");
+    fs::create_dir_all(base.join("matching")).unwrap();
+    fs::create_dir_all(incoming.join("matching/empty")).unwrap();
+    fs::create_dir_all(incoming.join("new/child")).unwrap();
+    fs::create_dir_all(incoming.join("blocked")).unwrap();
+    fs::write(base.join("changed"), b"original").unwrap();
+    fs::write(incoming.join("changed"), b"incoming").unwrap();
+    fs::write(base.join("blocked"), b"keep the file").unwrap();
+    fs::write(incoming.join("blocked/hidden"), b"must not copy").unwrap();
+    fs::write(base.join("base-only"), b"keep").unwrap();
+    fs::write(base.join("identical"), b"same").unwrap();
+    fs::write(incoming.join("identical"), b"same").unwrap();
+    let new_contents = b"\x00\xffnested data".repeat(32_768);
+    fs::write(incoming.join("new/child/added"), &new_contents).unwrap();
+    let native_name = OsStr::from_bytes(b"new-\xff");
+    fs::write(incoming.join(native_name), b"native bytes").unwrap();
+    let before = (snapshot(&base), snapshot(&incoming));
+
+    let preview = Command::new(env!("CARGO_BIN_EXE_foldermerge"))
+        .args([&base, &incoming])
+        .arg("--dry-run")
+        .output()
+        .unwrap();
+    assert!(preview.status.success(), "{:?}", preview.stderr);
+    assert_eq!((snapshot(&base), snapshot(&incoming)), before);
+
+    let output = Command::new(env!("CARGO_BIN_EXE_foldermerge"))
+        .args([&base, &incoming])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let listing = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        listing.contains("ADD DIRECTORY: \"matching/empty\""),
+        "{listing}"
+    );
+    assert!(
+        listing.contains("ADD FILE: \"new/child/added\""),
+        "{listing}"
+    );
+    assert!(
+        listing.contains("CONFLICT (changed file): \"changed\""),
+        "{listing}"
+    );
+    assert!(
+        listing.contains("TYPE CONFLICT (incoming directory, base file): \"blocked\""),
+        "{listing}"
+    );
+    assert!(
+        listing.contains("SKIP (identical file): \"identical\""),
+        "{listing}"
+    );
+
+    let (mut expected_base, original_incoming) = before;
+    for directory in ["matching/empty", "new", "new/child"] {
+        expected_base.insert(PathBuf::from(directory), None);
+    }
+    expected_base.insert(PathBuf::from("new/child/added"), Some(new_contents));
+    expected_base.insert(PathBuf::from(native_name), Some(b"native bytes".to_vec()));
+    assert_eq!(snapshot(&base), expected_base);
+    assert_eq!(snapshot(&incoming), original_incoming);
+}
