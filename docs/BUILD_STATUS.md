@@ -1,0 +1,3 @@
+# Build status
+
+Preparation environment: Debian GNU/Linux 13. `rustup --version`, `rustc --version`, `cargo --version` each returned command not found. `curl -I --max-time 8 https://static.rust-lang.org/dist/channel-rust-1.100.1.toml` returned curl error 6 (could not resolve host). No toolchain install, dependency resolution, compilation, tests or lint possible. Cargo.lock intentionally absent. Run README first build on openSUSE. Static scaffold checks: TOML parsing, required file existence, hello-world-only entry point, exact CLAUDE.md alias and ZIP integrity checked by packaging script. No feature implementation, no benchmark results, no openSUSE runtime validation.

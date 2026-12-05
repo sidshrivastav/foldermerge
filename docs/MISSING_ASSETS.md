@@ -1,0 +1,3 @@
+# Missing assets
+
+No user-provided files, art, sound, fonts, logos, documents or datasets were attached in this chat. Prior diagrams, terminal mockups and directory examples are transcribed into RULES.md; they are explanatory, not runtime assets. No visual asset is needed for a CLI. A project licence and optional logo are undecided, not required to run locally. Test and benchmark datasets do not exist yet: generate deterministic temporary trees from milestone tests, including empty directories, binary files, non-UTF-8 names, symlinks, conflicting paths and changed same-size files. Never download arbitrary datasets or use personal files. Large benchmarks opt-in only. No missing asset blocks hello-world.

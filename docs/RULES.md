@@ -1,0 +1,84 @@
+# Product specification and research record
+
+Status legend: **Confirmed** = user stated; **Proposed (assumed)** = previous assistant design, not expressly approved; **Illustrative** = examples, not targets. All runtime numbers and tuning defaults must live in one `src/constants.rs` module (manifest/toolchain metadata and benchmark fixture data are exceptions). No performance SLA was set.
+
+## Confirmed
+
+Rust tool; receives base folder and new folder; recursively merges new into base; keeps original files intact unless same-name changed file replacement is permitted; performance matters. Linux target, openSUSE first. Codex primary. Experienced developer, extremely detailed documentation. No explicit first-version exclusions supplied.
+
+## Merge semantics (proposed, assumed unless directly implied above)
+
+Match by relative path, not basename globally. Base-only entries remain; new-only regular files are copied, new-only folders including empty ones created; common directories recurse. Identical same-path files skipped; changed same-path files prompt, refusal preserves base. Incoming tree stays unchanged. This is whole-file replacement, not line merging, move or mirror synchronization. File/directory collision is reported and skipped by default, never recursively removed. Skip symlinks, junction equivalents and special files until policy is decided. No global rollback promised. No timestamp-only inference in default strict mode.
+
+## Comparison and traversal (proposed)
+
+Traverse incoming only, derive relative path via strip_prefix and join to validated base. Never enumerate unrelated base paths. Existence and type checks first, then sizes; unequal size proves difference. Strict: compare equal-size regular files in chunks, stop at first mismatch; handle short reads, EOF, IO errors and concurrent changes. Fast mode: equal size + modification time heuristic, explicitly may miss changes. Hash mode: BLAKE3 after size check, optional feature, no collision-free claim. No persistent cache initially (suggested). Avoid reading full files into RAM. Native OS copy via std::fs::copy where safe; use handle-based alternative if needed for safety. Linux copy_file_range/sendfile/splice and reflinks are research options, not promised APIs. No hardlink-based copy that aliases source. macOS clonefile/fcopyfile and Windows CopyFileEx/CopyFile2 were prior cross-platform research, now outside Linux scope. No Tokio initially; io_uring only if measured need.
+
+## Safety (proposed implementation of preservation rule)
+
+Validate distinct, non-overlapping directory roots before writes. Check path components and destination ancestors, handle non-UTF-8 paths natively. Linux symlink attacks and TOCTOU need explicit design; mere canonicalize/recheck is insufficient against hostile concurrent writers. Prefer directory-handle relative operations/no-follow semantics; fail closed if a required guarantee cannot be provided. Document trusted/quiescent-tree limitation if necessary; no unconditional security claims. Revalidate source and destination identity/state at commit, invalidate stale approvals, and fail safely if changed. Use temporary file in target filesystem; copy, check source stability and copy result, then atomically publish where supported. Additions use atomic no-clobber, replacements only after explicit approval. Never truncate original, delete base-only entries, or remove a directory to resolve type conflict. Handle disk full, denied permission, locked files, case-folded names, deep trees, loops, interrupted copy and errors. Atomic visibility differs from power-loss durability; fsync policy unresolved. Backup optional, name collision policy unresolved. Dry run must not create files/directories/temp files in either tree. Abort stops scheduling new operations; report completed work, no implied rollback. Noninteractive defaults fail closed, never implicitly approve. Preserve file mode/timestamps/ACL/xattrs policy unresolved; never silently promise all metadata.
+
+## Pipeline / performance (proposed)
+
+Scanner -> comparison -> add/identical/conflict -> one prompt coordinator -> bounded execution pool -> report. Workers never prompt. Parents created before children. No thread per file; no unbounded queue or open-file count; reusable buffers. Start sequential for correctness then benchmark Walkdir vs jwalk/custom, Rayon or bounded workers. Prevent deadlocks when prompt blocks or queue fills; do not hold filesystem locks while waiting for input. Batch progress and lazy text diff. Benchmark before claiming improvements. O(N) incoming entry visits rather than O(B+N), ignoring lookup cost.
+
+| Research number | Meaning/status |
+|---|---|
+| 1,000,000 base / 1,000 incoming | Illustrative scan savings |
+| 64–256 KiB | Suggested starting reusable buffer range; default 64 KiB (assumed) |
+| HDD 1–2; SATA SSD 2–4; NVMe 4–8; network 4–16 | Suggested worker sweep, not measured; default sequential until tuned |
+| 1 GB each; difference in first 64 KB; 2 GB vs 128 KB | Illustrative full hashing vs early exit; units approximate |
+| 8 threads | Example CLI override, not default |
+| 3 warmups | Example Hyperfine command, not required |
+| opt-level 3, thin LTO, codegen-units 1, strip true | Proposed release-profile benchmark candidate, not applied to scaffold |
+| target-cpu=native | Local benchmark only, not distributable default |
+
+## Terminal screens and flow (proposed)
+
+No graphical screen, art, fixed colors or layout. Prior visual diagrams represented CLI flow only. CLI: `foldermerge <BASE> <NEW> [OPTIONS]`. Help -> scan -> compare -> conflict prompt -> copy/replace -> summary. Use text labels with optional terminal color; quiet non-TTY output. Conflict screen shows relative path, existing and incoming sizes (example 4.2 KB vs 5.8 KB, not fixed). Default N. Actions: Y replace; N skip; A approve all remaining regular-file conflicts; S skip all remaining; K keep both with unique no-clobber name; D view diff then return; Q abort. A is explicit bulk approval, never includes type conflicts. Text diff on demand, binary/large file handling unresolved. Example diff: config.toml [server], port 8080 -> 3000, workers 8 added, host localhost unchanged. No exact colors were agreed.
+
+| Proposed flag | Behavior |
+|---|---|
+| --dry-run | Preview only, no writes |
+| --interactive | Default permission prompt |
+| --overwrite | Explicit opt-in to approve regular replacements, not types |
+| --skip-existing | Preserve all existing files |
+| --keep-both | Copy conflicting incoming under unique name |
+| --threads 8 | Worker override |
+| --compare strict / fast / hash | Exact default / heuristic / BLAKE3 |
+| --backup | Backup replaced files |
+| --exclude "*.log" | Exclude matching paths |
+| --json | Machine-readable report |
+| --verbose | Detailed operations |
+
+Resolve conflicting flags with validation; do not silently override policies. First-version scope for optional flags unresolved. Report labels ADD, SKIP, CONFLICT, REPLACED; final counts: scanned, copied new, identical, conflicts, replaced, conflicts skipped, errors. Illustrative prior screen: 10,000 scanned, 1,200 added, 8,500 identical, 300 conflicts, 240 replaced, 60 skipped, 0 errors. These are not expected actual run counts. Keep count definitions consistent and report type conflicts/failures separately.
+
+## Example tree (illustrative, no actual files provided)
+
+```
+base/                new/                 result/
+  src/main.rs          src/main.rs          src/main.rs (compare/prompt)
+  src/utils.rs         src/auth.rs          src/utils.rs (preserve)
+  config.toml          config.toml          src/auth.rs (add)
+  README.md            LICENSE              config.toml (compare/prompt)
+                                            README.md (preserve)
+                                            LICENSE (add)
+```
+
+## Benchmark plan (proposed, not measured)
+
+| Dataset | Files | Size |
+|---|---:|---|
+| Small project | 1,000 | 1–10 KB |
+| Large codebase | 100,000 | 1–100 KB |
+| Massive directory | 1,000,000 | 1–4 KB |
+| Media | 100 | 100 MB–1 GB |
+| Identical | 100,000 | Mixed |
+| Mostly changed | 10,000 | Mixed |
+| Deep tree | 10,000 | Mixed |
+
+Generate deterministically in disposable fixtures, warn before large disk usage, never generate massive sets by default. Measure elapsed time, CPU, peak RSS, files/s, copy bytes/s, comparison bytes read, filesystem operations, warm/cold caches (record method; no privileged cache dropping without permission). Compare equivalent rsync, rclone, GNU cp behavior; Robocopy historical Windows comparator only. Reset base for each copying run. Criterion microbenchmarks and Hyperfine CLI; perf, strace, flamegraph optional. Example: `hyperfine --warmup 3 'foldermerge ./base ./new --dry-run --compare strict' 'foldermerge ./base ./new --dry-run --compare fast'` with fixtures. Strict vs fast not equivalent correctness. No speedup or throughput claim before measurement.
+
+## Prior roadmap and dependency options
+
+MVP recursive merge, compare, prompt, dry run, errors; reliability atomic staging/backups/path safety; performance bounded parallelism; advanced diff/cache/exclusions/JSON/reflinks/resume; distribution. Safety required before enabling writes, even though earlier roadmap placed some hardening later. Proposed initial crates std::fs, clap, walkdir, rayon, dialoguer, tempfile; optional blake3. Other previously mentioned candidates jwalk, crossbeam-channel, indicatif, similar, thiserror, criterion (not selected; verify versions before adding). Git content comparison, rsync incremental checks, rclone copy and concurrency, GNU cp confirmations are inspirations. Crates.io/GitHub/Homebrew/Scoop/Winget were earlier distribution ideas; Linux packaging now takes priority, no store required.
