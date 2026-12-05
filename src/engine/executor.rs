@@ -4,6 +4,7 @@ use std::{io, path::Path};
 
 use crate::{
     conflict::{Conflict, Decision},
+    constants::SEQUENTIAL_THREADS,
     error::PlanError,
     models::PlanEntry,
 };
@@ -26,6 +27,7 @@ use crate::{
 use super::{
     planner::{ConflictVersions, plan_validated, validated_roots},
     scanner::Root,
+    worker_pool::WorkerPool,
 };
 
 /// Reports a failed addition or failed setup check with its original cause.
@@ -49,18 +51,11 @@ pub fn merge_additions(
     merge_with_conflicts(base, incoming, |_| Ok(Decision::Unavailable))
 }
 
-/// Streams additions and replacements authorized by a serialized per-file resolver.
-///
-/// Advancing the iterator can mutate the base. The resolver is called only for
-/// changed regular files and any approval is tied to the compared file versions.
-/// Cancellation or a failed prompt stops execution. Other errors allow independent
-/// entries to continue. Completed changes remain in place.
+/// Streams additions and approved replacements with baseline sequential comparisons.
 ///
 /// # Errors
 ///
-/// Root, mount, and procfs setup errors prevent execution from starting. Failed
-/// plan records and entry or prompt failures are yielded as error items.
-#[cfg(target_os = "linux")]
+/// Returns setup failures before execution or yields per-entry errors while running.
 pub fn merge_with_conflicts<F>(
     base: &Path,
     incoming: &Path,
@@ -69,7 +64,31 @@ pub fn merge_with_conflicts<F>(
 where
     F: FnMut(&Conflict<'_>) -> io::Result<Decision>,
 {
-    execute_merge(base, incoming, resolve, CopySource::copy_into)
+    merge_with_threads(base, incoming, SEQUENTIAL_THREADS, resolve)
+}
+
+/// Streams execution results using the requested number of comparison workers.
+///
+/// Advancing the iterator may write to the base. The caller coordinates all
+/// prompts and commits in discovery order. Approvals remain tied to the compared
+/// versions. Cancellation and prompt failures stop processing and leave already
+/// completed changes in place.
+///
+/// # Errors
+///
+/// Returns root, mount, procfs, and pool setup failures before execution. Scan,
+/// entry, or prompt failures are yielded during iteration.
+#[cfg(target_os = "linux")]
+pub fn merge_with_threads<F>(
+    base: &Path,
+    incoming: &Path,
+    threads: u16,
+    resolve: F,
+) -> Result<impl Iterator<Item = Result<PlanEntry, PlanError>> + use<F>, PlanError>
+where
+    F: FnMut(&Conflict<'_>) -> io::Result<Decision>,
+{
+    execute_merge(base, incoming, threads, resolve, CopySource::copy_into)
 }
 
 /// Runs a merge with a replace-copy boundary so staged I/O failures can be tested.
@@ -77,6 +96,7 @@ where
 fn execute_merge<F, C>(
     base: &Path,
     incoming: &Path,
+    threads: u16,
     mut resolve: F,
     mut copy_replacement: C,
 ) -> Result<impl Iterator<Item = Result<PlanEntry, PlanError>> + use<F, C>, PlanError>
@@ -101,7 +121,8 @@ where
             source,
         )
     })?;
-    let mut plan = plan_validated(base.path.clone(), incoming.path.clone());
+    let workers = WorkerPool::new(threads)?;
+    let mut plan = plan_validated(base.path.clone(), incoming.path.clone(), workers, true);
     let executor = Executor {
         base,
         incoming,
@@ -169,9 +190,10 @@ where
 ///
 /// Always returns an unsupported-platform error and makes no changes.
 #[cfg(not(target_os = "linux"))]
-pub fn merge_with_conflicts(
+pub fn merge_with_threads(
     base: &Path,
     _incoming: &Path,
+    _threads: u16,
     _resolve: impl FnMut(&Conflict<'_>) -> io::Result<Decision>,
 ) -> Result<std::iter::Empty<Result<PlanEntry, PlanError>>, PlanError> {
     Err(operation_error(
@@ -395,6 +417,7 @@ mod tests {
         let records = execute_merge(
             &base,
             &incoming,
+            SEQUENTIAL_THREADS,
             |_| Ok(Decision::Approve),
             |_, stage| {
                 stage.write_all(b"partial")?;
@@ -444,6 +467,7 @@ mod tests {
         let result = execute_merge(
             &base,
             &incoming,
+            SEQUENTIAL_THREADS,
             |_| Ok(Decision::Approve),
             |source, stage| {
                 source.copy_into(stage)?;
@@ -482,6 +506,7 @@ mod tests {
         let result = execute_merge(
             &base,
             &incoming,
+            SEQUENTIAL_THREADS,
             |_| Ok(Decision::Approve),
             |source, stage| {
                 source.copy_into(stage)?;

@@ -5,6 +5,8 @@ use std::{error::Error, fmt, io, path::PathBuf};
 /// A failure observed during validation, planning, or execution.
 #[derive(Debug)]
 pub enum PlanError {
+    /// A worker count was invalid or the comparison pool could not start.
+    Workers(io::Error),
     /// A filesystem operation failed while looking up a path.
     Inspect {
         /// The path that could not be inspected.
@@ -56,6 +58,9 @@ impl fmt::Display for PlanError {
     /// Writes an error with escaped native paths, so control bytes stay visible.
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Workers(error) => {
+                write!(formatter, "cannot configure comparison workers: {error}")
+            }
             Self::Inspect { path, source } => {
                 write!(formatter, "cannot inspect {path:?}: {source}")
             }
@@ -104,7 +109,8 @@ impl Error for PlanError {
     /// Preserves underlying filesystem errors for callers that inspect the cause.
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
-            Self::Inspect { source, .. }
+            Self::Workers(source)
+            | Self::Inspect { source, .. }
             | Self::ReadFile { source, .. }
             | Self::Execute { source, .. } => Some(source),
             Self::Walk(source) => Some(source),

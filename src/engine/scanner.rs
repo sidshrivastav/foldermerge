@@ -7,7 +7,7 @@ use std::{
 
 use walkdir::{IntoIter, WalkDir};
 
-use crate::error::PlanError;
+use crate::{constants::WALK_OPEN_DIR_LIMIT, error::PlanError};
 
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
@@ -114,6 +114,7 @@ pub(super) fn validate_root(input: &Path) -> Result<Root, PlanError> {
 pub(super) fn incoming_entries(root: &Path) -> IntoIter {
     WalkDir::new(root)
         .min_depth(1)
+        .max_open(WALK_OPEN_DIR_LIMIT)
         .follow_links(false)
         .follow_root_links(false)
         .into_iter()

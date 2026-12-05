@@ -1,12 +1,14 @@
 //! Matches incoming paths to destination entries and compares paired files without modifying either tree.
 
 use std::{
+    collections::VecDeque,
     fs::{self, Metadata},
     io, iter,
     path::{Path, PathBuf},
 };
 
 use crate::{
+    constants::SEQUENTIAL_THREADS,
     error::PlanError,
     models::{Classification, EntryKind, PlanEntry},
 };
@@ -14,6 +16,7 @@ use crate::{
 use super::{
     comparator::Comparator,
     scanner::{Root, incoming_entries, relative_path, validate_root},
+    worker_pool::WorkerPool,
 };
 
 /// Validates two existing roots and streams preview entries in incoming discovery order.
@@ -36,8 +39,27 @@ pub fn plan_merge(
     base: &Path,
     incoming: &Path,
 ) -> Result<impl Iterator<Item = Result<PlanEntry, PlanError>> + use<>, PlanError> {
+    plan_with_threads(base, incoming, SEQUENTIAL_THREADS)
+}
+
+/// Streams a read-only plan using the requested number of comparison workers.
+///
+/// Results retain incoming discovery order for every worker count. At one
+/// worker the planner processes each entry directly without buffering a batch.
+///
+/// # Errors
+///
+/// Returns root or pool setup failures before traversal and yields per-entry
+/// inspection and comparison failures during iteration.
+pub fn plan_with_threads(
+    base: &Path,
+    incoming: &Path,
+    threads: u16,
+) -> Result<impl Iterator<Item = Result<PlanEntry, PlanError>> + use<>, PlanError> {
     let (base, incoming) = validated_roots(base, incoming)?;
-    Ok(plan_validated(base.path, incoming.path).map(|result| result.map(|record| record.entry)))
+    let workers = WorkerPool::new(threads)?;
+    Ok(plan_validated(base.path, incoming.path, workers, false)
+        .map(|result| result.map(|record| record.entry)))
 }
 
 /// Performs the shared root validation before planning or opening write anchors.
@@ -69,63 +91,133 @@ pub(super) struct ConflictVersions {
     pub(super) base: Metadata,
 }
 
-/// Streams the plan for already validated absolute root paths.
+/// Streams the plan for already validated roots, coordinating all directory decisions.
+///
+/// Parallel batches contain consecutive ordinary files only. Directory decisions,
+/// pruning, output, prompts, and writes all remain on the coordinator. A missing
+/// file or changed pair in write mode can trigger a mutation or prompt. Discard
+/// the remaining speculative outcomes in that batch and re-inspect them lazily.
 pub(super) fn plan_validated(
     base: PathBuf,
     incoming: PathBuf,
+    mut workers: WorkerPool,
+    write_mode: bool,
 ) -> impl Iterator<Item = Result<PlannedEntry, PlanError>> {
     let mut entries = incoming_entries(&incoming);
-    let mut comparator = Comparator::default();
     let mut missing_ancestor: Option<PathBuf> = None;
+    let mut pending = VecDeque::new();
+    let mut held = None;
+    let mut recheck = false;
+    let window_size = workers.window_size();
     iter::from_fn(move || {
-        let entry = match entries.next()? {
-            Ok(entry) => entry,
-            Err(error) => return Some(Err(PlanError::Walk(error))),
+        let inspect_file = |comparator: &mut Comparator, relative: &PathBuf| {
+            classify_destination(
+                comparator,
+                EntryKind::File,
+                &incoming.join(relative),
+                &base.join(relative),
+            )
         };
-        let relative = match relative_path(&incoming, entry.path()) {
-            Ok(relative) => relative,
-            Err(error) => {
-                // A directory that cannot be safely mapped cannot supply safe children.
-                if entry.file_type().is_dir() {
-                    entries.skip_current_dir();
+        loop {
+            if let Some((relative, outcome)) = pending.pop_front() {
+                let outcome = if recheck {
+                    inspect_file(workers.inline(), &relative)
+                } else {
+                    outcome
+                };
+                if write_mode
+                    && matches!(
+                        &outcome,
+                        Ok((Classification::MissingFile | Classification::ChangedFile, _))
+                    )
+                {
+                    recheck = true;
                 }
-                return Some(Err(error));
+                return Some(planned(relative, outcome));
             }
-        };
-        let kind = EntryKind::from(entry.file_type());
-        // Walkdir emits a directory and its whole subtree before moving to a sibling.
-        // Descendants of an absent parent are absent without another destination lookup.
-        let below_missing = missing_ancestor
-            .as_ref()
-            .is_some_and(|parent| relative.starts_with(parent));
-        if !below_missing {
-            missing_ancestor = None;
-        }
+            recheck = false;
 
-        let classification = match kind {
-            EntryKind::Symlink | EntryKind::Special => Ok((Classification::Skipped(kind), None)),
-            _ if below_missing => Ok((classify_unpaired(kind, None), None)),
-            _ => classify_destination(&mut comparator, kind, entry.path(), &base.join(relative)),
-        };
-        if kind == EntryKind::Directory {
-            match &classification {
-                Ok((Classification::MissingDirectory, _)) if !below_missing => {
-                    missing_ancestor = Some(relative.to_owned());
+            let entry = match held.take().or_else(|| entries.next())? {
+                Ok(entry) => entry,
+                Err(error) => return Some(Err(PlanError::Walk(error))),
+            };
+            let relative = match relative_path(&incoming, entry.path()) {
+                Ok(relative) => relative,
+                Err(error) => {
+                    // A directory that cannot be safely mapped cannot supply safe children.
+                    if entry.file_type().is_dir() {
+                        entries.skip_current_dir();
+                    }
+                    return Some(Err(error));
                 }
-                Ok((Classification::TypeConflict { .. }, _)) | Err(_) => entries.skip_current_dir(),
-                _ => {}
+            };
+            let kind = EntryKind::from(entry.file_type());
+            // Walkdir emits a directory and its whole subtree before moving to a sibling.
+            // Descendants of an absent parent are absent without another destination lookup.
+            let below_missing = missing_ancestor
+                .as_ref()
+                .is_some_and(|parent| relative.starts_with(parent));
+            if !below_missing {
+                missing_ancestor = None;
             }
-        }
 
-        Some(
-            classification.map(|(classification, conflict)| PlannedEntry {
-                entry: PlanEntry {
-                    relative_path: relative.to_owned(),
-                    classification,
-                },
-                conflict,
-            }),
-        )
+            if kind == EntryKind::File && !below_missing && window_size > 0 {
+                let mut jobs = Vec::with_capacity(window_size);
+                jobs.push(relative.to_owned());
+                while jobs.len() < window_size {
+                    let next = entries.next();
+                    if let Some(Ok(file)) = &next
+                        && file.file_type().is_file()
+                        && let Ok(path) = relative_path(&incoming, file.path())
+                    {
+                        jobs.push(path.to_owned());
+                    } else {
+                        // A directory or error must reach the coordinator before any
+                        // of its descendants are considered. Do not inspect beyond it.
+                        held = next;
+                        break;
+                    }
+                }
+                pending = workers.run_window(jobs, inspect_file);
+                continue;
+            }
+
+            let outcome = match kind {
+                EntryKind::Symlink | EntryKind::Special => {
+                    Ok((Classification::Skipped(kind), None))
+                }
+                _ if below_missing => Ok((classify_unpaired(kind, None), None)),
+                _ => {
+                    classify_destination(workers.inline(), kind, entry.path(), &base.join(relative))
+                }
+            };
+            if kind == EntryKind::Directory {
+                match &outcome {
+                    Ok((Classification::MissingDirectory, _)) if !below_missing => {
+                        missing_ancestor = Some(relative.to_owned());
+                    }
+                    Ok((Classification::TypeConflict { .. }, _)) | Err(_) => {
+                        entries.skip_current_dir()
+                    }
+                    _ => {}
+                }
+            }
+            return Some(planned(relative.to_owned(), outcome));
+        }
+    })
+}
+
+/// Binds an inspection outcome to its relative path for ordered delivery.
+fn planned(
+    relative_path: PathBuf,
+    outcome: Result<(Classification, Option<ConflictVersions>), PlanError>,
+) -> Result<PlannedEntry, PlanError> {
+    outcome.map(|(classification, conflict)| PlannedEntry {
+        entry: PlanEntry {
+            relative_path,
+            classification,
+        },
+        conflict,
     })
 }
 

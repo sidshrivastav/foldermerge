@@ -5,7 +5,7 @@ A Linux-first Rust CLI for non-destructive directory merging. openSUSE is the fi
 ## Usage
 
 ```text
-foldermerge <BASE> <NEW> [--dry-run]
+foldermerge <BASE> <NEW> [--dry-run] [--threads N]
 foldermerge --help
 foldermerge --version
 ```
@@ -13,6 +13,8 @@ foldermerge --version
 `BASE` is the folder that would receive entries. `NEW` is the incoming folder. Both arguments are required for an operation. The CLI accepts native `PathBuf` values, so Linux paths can contain non-UTF-8 bytes. Quote paths containing spaces when invoking the program from a shell.
 
 With `--dry-run`, both paths must be existing, non-overlapping directories. The preview walks the incoming tree and lists missing files and directories, matching directories, and type conflicts. Empty directories are included. For same-path regular files, the preview prints `SKIP` for identical bytes and `CONFLICT` for a size or content difference. Equal-size files are compared byte for byte using two reusable 64 KiB buffers. The preview reports skipped incoming links and special files and omits descendants of blocked destinations. Paths are quoted and escaped to keep control characters and non-UTF-8 bytes distinguishable.
+
+Use `--threads N` to set the number of comparison workers from 1 to 32. The default is 1. Multiple workers inspect bounded batches of regular files. Directory traversal, prompts, staging, and commits stay in discovery order. A batch completes before the next prompt, and queued reads after a possible write or prompt are checked again before use.
 
 Without `--dry-run`, missing files and directories are added to the base. At a terminal, each changed regular file prompts with its relative path and both sizes. Enter `Y` to replace that file, press Enter or enter `N` to preserve it, or enter `Q` to stop. EOF also stops the merge. Without terminal input and prompt output, changed files are reported and preserved. Type conflicts are always preserved.
 
@@ -71,7 +73,7 @@ RUSTDOCFLAGS='-D warnings' cargo doc --locked --no-deps --document-private-items
 cargo build --release --locked
 ```
 
-For a manual check, create two disposable folders. The preview reports one planned file addition, two planned directory additions, one changed file awaiting approval, one identical file, and one type conflict. The noninteractive run adds those three entries and counts one changed conflict skipped for lack of a terminal. The final interactive run lets you try `N` or `Y` on `changed`.
+For a manual check, create two disposable folders. The preview reports one planned file addition, two planned directory additions, one changed file awaiting approval, one identical file, and one type conflict. The two dry-run worker counts should print the same report for the same fixture. The noninteractive run adds those three entries and counts one changed conflict skipped for lack of a terminal. The final interactive run lets you try `N` or `Y` on `changed`.
 
 ```sh
 sample=$(mktemp -d)
@@ -80,7 +82,8 @@ touch "$sample/base/shared" "$sample/new/shared" "$sample/base/blocked"
 printf %s added > "$sample/new/nested/added"
 printf %s before > "$sample/base/changed"
 printf %s 'after!' > "$sample/new/changed"
-cargo run --locked -- "$sample/base" "$sample/new" --dry-run
+cargo run --locked -- "$sample/base" "$sample/new" --dry-run --threads 1
+cargo run --locked -- "$sample/base" "$sample/new" --dry-run --threads 8
 cargo run --locked -- "$sample/base" "$sample/new" </dev/null
 cargo run --locked -- "$sample/base" "$sample/new"
 find "$sample/base" "$sample/new" -mindepth 1 -print | sort
@@ -88,6 +91,6 @@ find "$sample/base" "$sample/new" -mindepth 1 -print | sort
 
 ## Verification status
 
-M01 through M06 were verified on openSUSE Tumbleweed 20261202 with Rust and Cargo 1.100.1. See docs/BUILD_STATUS.md for the initial scaffold verification.
+M01 through M07 were verified on openSUSE Tumbleweed 20261202 with Rust and Cargo 1.100.1. See docs/BUILD_STATUS.md for the initial scaffold verification.
 
-The pinned Clippy lint flagged an undocumented private function and struct field in a disposable probe, but missed a function declared inside another function. During review, inspect changed Rust function bodies and require documentation on locally declared items before merging. The M06 code contains no locally declared items that require documentation.
+The pinned Clippy lint flagged an undocumented private function and struct field in a disposable probe, but missed a function declared inside another function. During review, inspect changed Rust function bodies and require documentation on locally declared items before merging. The M07 code contains no locally declared items that require documentation.

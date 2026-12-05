@@ -28,3 +28,15 @@ pub(crate) const REPLACEMENT_STAGE_PREFIX: &str = ".foldermerge-";
 
 /// Maximum bytes examined from a single terminal response, including the newline.
 pub(crate) const MAX_PROMPT_LINE_BYTES: u64 = 64;
+
+/// Worker count for the unbuffered sequential baseline and CLI default.
+pub const SEQUENTIAL_THREADS: u16 = 1;
+
+/// Maximum selectable worker count, bounding threads, buffers, and descriptors.
+pub const MAX_WORKER_THREADS: u16 = 32;
+
+/// Maximum pending comparison jobs per worker in one ordered batch.
+pub(crate) const COMPARISON_JOBS_PER_WORKER: usize = 4;
+
+/// Directory-handle limit for the incoming Walkdir traversal.
+pub(crate) const WALK_OPEN_DIR_LIMIT: usize = 10;

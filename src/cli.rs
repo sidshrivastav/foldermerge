@@ -9,7 +9,8 @@ use std::{
 use clap::Parser;
 use foldermerge::{
     conflict::resolve,
-    engine::{merge_with_conflicts, plan_merge},
+    constants::{MAX_WORKER_THREADS, SEQUENTIAL_THREADS},
+    engine::{merge_with_threads, plan_with_threads},
     error::PlanError,
     models::PlanEntry,
     report::{ReportMode, RunStatus, write_report},
@@ -30,6 +31,11 @@ struct Arguments {
     /// Preview changes without writing files.
     #[arg(long)]
     dry_run: bool,
+
+    /// Number of comparison workers.
+    #[arg(long, default_value_t = SEQUENTIAL_THREADS,
+        value_parser = clap::value_parser!(u16).range(i64::from(SEQUENTIAL_THREADS)..=i64::from(MAX_WORKER_THREADS)))]
+    threads: u16,
 }
 
 /// Parses process arguments and dispatches the selected operation.
@@ -40,15 +46,18 @@ pub(crate) fn run() -> ExitCode {
     if arguments.dry_run {
         return print_records(
             ReportMode::DryRun,
-            plan_merge(&arguments.base, &arguments.new),
+            plan_with_threads(&arguments.base, &arguments.new, arguments.threads),
         );
     }
     let input = io::stdin();
-    let prompts = io::stderr();
+    let mut prompts = io::stderr();
     let terminal = input.is_terminal() && prompts.is_terminal();
-    let results = merge_with_conflicts(&arguments.base, &arguments.new, |conflict| {
-        resolve(conflict, terminal, &mut input.lock(), &mut prompts.lock())
-    });
+    let results = merge_with_threads(
+        &arguments.base,
+        &arguments.new,
+        arguments.threads,
+        |conflict| resolve(conflict, terminal, &mut input.lock(), &mut prompts),
+    );
     print_records(ReportMode::Merge, results)
 }
 
@@ -57,9 +66,9 @@ fn print_records(
     mode: ReportMode,
     results: Result<impl Iterator<Item = Result<PlanEntry, PlanError>>, PlanError>,
 ) -> ExitCode {
-    // Do not hold the diagnostics lock across iterator steps, which can prompt.
+    // Stream handles lock per write, so iteration can prompt without holding output locks.
     let mut diagnostics = io::stderr();
-    let mut output = io::stdout().lock();
+    let mut output = io::stdout();
     match write_report(mode, results, &mut output, &mut diagnostics) {
         Ok(RunStatus::Complete) => ExitCode::SUCCESS,
         Ok(RunStatus::Failed | RunStatus::Cancelled) => ExitCode::FAILURE,
