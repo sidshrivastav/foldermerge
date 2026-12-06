@@ -91,25 +91,25 @@ The coordinator receives each batch in incoming discovery order. It handles dire
 
 Cancellation stops consuming results and schedules no more work. Any reads in the current bounded batch have already completed, and completed writes remain in place. Copying and commits remain serial pending measurement. There is no speedup claim.
 
-## Terminal screens and flow (proposed)
+## Terminal screens and future options (proposed)
+
+The current CLI and deferred features are listed in [Release scope](RELEASE_SCOPE.md). The table below records future proposals.
 
 No graphical screen, art, fixed colors or layout. Prior visual diagrams represented CLI flow only. CLI: `foldermerge <BASE> <NEW> [OPTIONS]`. Help -> scan -> compare -> conflict prompt -> copy/replace -> summary. Use text labels with optional terminal color; quiet non-TTY output. Conflict screen shows relative path, existing and incoming sizes (example 4.2 KB vs 5.8 KB, not fixed). Default N. Actions: Y replace; N skip; A approve all remaining regular-file conflicts; S skip all remaining; K keep both with unique no-clobber name; D view diff then return; Q abort. A is explicit bulk approval, never includes type conflicts. Text diff on demand, binary/large file handling unresolved. Example diff: config.toml [server], port 8080 -> 3000, workers 8 added, host localhost unchanged. No exact colors were agreed.
 
-| Proposed flag | Future behavior |
+| Deferred flag | Proposed behavior |
 |---|---|
-| --dry-run | Preview only, no writes |
 | --interactive | Default permission prompt |
 | --overwrite | Explicit opt-in to approve regular replacements, not types |
 | --skip-existing | Preserve all existing files |
 | --keep-both | Copy conflicting incoming under unique name |
-| --threads 8 | Worker override |
 | --compare strict / fast / hash | Exact default / heuristic / BLAKE3 |
 | --backup | Backup replaced files |
 | --exclude "*.log" | Exclude matching paths |
 | --json | Machine-readable report |
 | --verbose | Detailed operations |
 
-Resolve conflicting flags with validation; do not silently override policies. First-version scope for optional flags unresolved. Report labels ADD, SKIP, CONFLICT, REPLACED; final counts: scanned, copied new, identical, conflicts, replaced, conflicts skipped, errors. Illustrative prior screen: 10,000 scanned, 1,200 added, 8,500 identical, 300 conflicts, 240 replaced, 60 skipped, 0 errors. These are not expected actual run counts. Keep count definitions consistent and report type conflicts/failures separately.
+Resolve conflicting flags with validation; do not silently override policies. M09 defers these options for the initial local release. Report labels ADD, SKIP, CONFLICT, REPLACED; final counts: scanned, copied new, identical, conflicts, replaced, conflicts skipped, errors. Illustrative prior screen: 10,000 scanned, 1,200 added, 8,500 identical, 300 conflicts, 240 replaced, 60 skipped, 0 errors. These are not expected actual run counts. Keep count definitions consistent and report type conflicts/failures separately.
 
 ## Example tree (illustrative, no actual files provided)
 

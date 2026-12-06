@@ -18,7 +18,11 @@ use foldermerge::{
 
 /// The folder paths and operation selected on the command line.
 #[derive(Parser)]
-#[command(version, about = "Merge an incoming folder into a base folder.")]
+#[command(
+    version,
+    about = "Add missing entries and ask before replacing changed regular files.",
+    after_help = "Both folder arguments must be existing, separate directories. For changed files, Y approves one replacement, Enter or N preserves it, and Q stops the merge. Without a terminal, changed files are skipped."
+)]
 struct Arguments {
     /// Base folder that would receive incoming entries.
     #[arg(value_name = "BASE")]

@@ -26,6 +26,8 @@ The summary counts reported entries by outcome. Dry-run lists prospective additi
 
 Write mode requires Linux with checked directory lookups, procfs, and destination filesystem support for anonymous staging and exclusive linking. It rejects untrusted writable directory ancestry and mount crossings below either root. New and replaced files use owner-only permissions subject to umask. Keep both roots and their ancestry stable. File publication is atomic, and this milestone provides no fsync durability. Reads can update access timestamps according to filesystem policy. See docs/RULES.md for mount limitations and future options.
 
+See the [release scope](docs/RELEASE_SCOPE.md) for supported options, deferred features, filesystem limits, and the dependency license review.
+
 ## Install
 
 On openSUSE (Leap/Tumbleweed edition not specified):
@@ -55,7 +57,7 @@ sh /tmp/foldermerge-rustup.sh -y --profile minimal --default-toolchain 1.100.1
 rustup component add --toolchain 1.100.1 rustfmt clippy
 ```
 
-No GUI, font, art, sound, database, or licence download is needed for development. Project licence is not chosen; do not publish until resolved. System package versions depend on distribution release and are not pinned. Install Codex via the official instructions at https://developers.openai.com/codex/cli/ and authenticate; it is not a runtime dependency.
+FolderMerge is licensed under the [MIT License](LICENSE). The repository release workflow requires maintainer approval before publishing a packaged build. System package versions depend on distribution release and are not pinned. Install Codex via the official instructions at https://developers.openai.com/codex/cli/ and authenticate; it is not a runtime dependency.
 
 ## First build
 
@@ -95,6 +97,6 @@ Run `scripts/benchmark.sh` for the small, deterministic Linux suite. Use `--exte
 
 ## Verification status
 
-M01 through M07 were verified on openSUSE Tumbleweed 20261202 with Rust and Cargo 1.100.1. See docs/BUILD_STATUS.md for the initial scaffold verification.
+M01 through M09 were verified on openSUSE Tumbleweed 20261202 with Rust and Cargo 1.100.1. The M09 end-to-end tests passed on tmpfs and Btrfs. See docs/BUILD_STATUS.md for the initial scaffold verification.
 
-The pinned Clippy lint flagged an undocumented private function and struct field in a disposable probe, but missed a function declared inside another function. During review, inspect changed Rust function bodies and require documentation on locally declared items before merging. The M07 code contains no locally declared items that require documentation.
+The pinned Clippy lint flagged an undocumented private function and struct field in a disposable probe, but missed a function declared inside another function. During review, inspect changed Rust function bodies and require documentation on locally declared items before merging. The M09 code contains no locally declared items that require documentation.
